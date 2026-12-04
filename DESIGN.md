@@ -1,0 +1,126 @@
+# how-many-prompts: design
+
+A README badge that shows how many AI prompts went into a project. It updates automatically from any supported coding agent.
+
+```md
+[![prompts](https://howmanyprompts.dev/github/OWNER/REPO.svg)](https://howmanyprompts.dev/github/OWNER/REPO)
+```
+
+## Principles
+
+- One command to install, one paste to add the badge. No manual updates.
+- The hook never blocks or slows down an agent.
+- Prompt text never leaves the machine.
+- Private repos stay local until the owner publishes them.
+- Only people with push access can add to a repo's count.
+
+## Install
+
+```bash
+npx how-many-prompts
+```
+
+1. Sign in with GitHub or GitLab (OAuth device flow).
+2. Add a hook to each installed agent's user-level config, without overwriting existing hooks.
+3. Backfill past prompts from agent transcripts where available.
+4. Print the badge snippet for the current repo.
+
+| Command | What it does |
+|---|---|
+| `hmp` | Install or repair hooks, sign in, print the badge |
+| `hmp status` | Count and sync state for this repo |
+| `hmp publish` | Start syncing a private repo, including its local history |
+| `hmp ignore` | Never count this repo |
+| `hmp uninstall` | Remove only the hooks we added |
+
+## Supported agents
+
+| Agent | Hook | Config |
+|---|---|---|
+| Claude Code | `UserPromptSubmit` | `~/.claude/settings.json` |
+| Codex | `UserPromptSubmit` | `~/.codex/hooks.json` |
+| Cursor | `beforeSubmitPrompt` | `~/.cursor/hooks.json` |
+| Devin Desktop / Windsurf | `pre_user_prompt` | `~/.codeium/windsurf/hooks.json` |
+| Gemini CLI | `BeforeAgent` | `~/.gemini/settings.json` |
+
+To verify: Cursor skips the hook in `-p` mode, and we haven't confirmed that the Windsurf payload includes `cwd`.
+
+A prompt is a message a person submitted. Tool results, subagent turns and retries don't count.
+
+## Data flow
+
+```
+prompt -> hook runs `hmp track` (exits 0 at once) -> local queue (~/.how-many-prompts/)
+  -> public or published repo: background upload -> push-access check -> count +1
+  -> private, not published:   stays local until `hmp publish`
+```
+
+Event sent to the server:
+
+```json
+{ "project": "github:123456789", "agent": "claude-code", "turn_id": "<hash>", "ts": "2026-12-03T18:34:00Z" }
+```
+
+`turn_id` removes duplicates. The queue retries until it is online again, so nothing is lost.
+
+## Project identity
+
+- The ID is the host's numeric repo ID (`github:<id>`, `gitlab:<id>`), resolved from `origin`. It survives renames and transfers.
+- Other hosts get a generated `p_<random>` ID and are marked unverified.
+- Prompts in a repo with no remote wait in the queue until a remote exists.
+
+## Privacy and trust
+
+- The server stores counts only: per project, agent, contributor and day.
+- A private repo is never sent until you run `hmp publish`. Making a repo public doesn't start syncing by itself.
+- The auth token lives in the OS keychain.
+- An event counts only if the sender has push access to the repo (checked through the host API, cached for 24 hours).
+- Work on a fork counts toward the fork.
+
+## Badge
+
+- An SVG from our server. The number is shortened (`1.2k`), and an untracked project gets a "not tracked" badge instead of a broken image.
+- The badge links to a project page with the total, a chart and a split by agent.
+
+### Visual
+
+A two-tone violet badge: deep violet label with a prompt-bubble icon, brighter violet count.
+
+| Part | Value |
+|---|---|
+| Label background | `#4A2AA8` (deep violet) |
+| Value background | `#6E44FF` (prompt violet), white text at 5.3:1 contrast |
+| Not tracked value | `#9f9f9f`, label side unchanged |
+| Label text | `prompts` |
+| Value text | the count only, e.g. `1.2k` |
+| Font | Verdana 11px, the shields.io metrics, so it sits level with other badges |
+
+Why: in a typical row (build green, shields blue, orange, red, grey labels) it is the only badge coloured on both halves, and no common badge uses violet. The darker label and brighter value keep the label/value split readable on light and dark GitHub themes.
+
+Icon: a 14×14 speech bubble with a `>` chevron, so it reads as "prompt" for chat agents and terminal agents alike. White bubble, chevron cut out in the label colour:
+
+```svg
+<path fill="#fff" d="M3 2.5h8a2 2 0 0 1 2 2v4.5a2 2 0 0 1-2 2H7.2L4.5 13.2V11H3a2 2 0 0 1-2-2V4.5a2 2 0 0 1 2-2z"/>
+<path fill="none" stroke="#4A2AA8" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" d="M5.2 5l2.1 1.75L5.2 8.5"/>
+```
+
+Number format, always rounded down so the badge never overstates:
+
+| Count | Shown |
+|---|---|
+| 0 to 999 | exact (`7`, `342`) |
+| 1,000 to 9,999 | one decimal, `.0` dropped (`1.2k`, `3k`) |
+| 10,000 to 999,999 | whole thousands (`48k`) |
+| 1,000,000 and up | one decimal (`1.3M`) |
+
+Styles, chosen with `?style=`, the same names as shields.io:
+
+- `flat` (default): 20px high, 3px radius, light gradient and text shadow.
+- `flat-square`: 20px, square corners, no gradient.
+- `for-the-badge`: 28px, square, uppercase, letter-spaced label, bold count.
+
+Reference SVGs: `design/badge/svg/F-*.svg`, rendered by `design/badge/generate.mjs`.
+
+## Open questions
+
+1. Backend stack. Requirements: low cost per badge view, no cold starts, atomic counters, edge caching.
