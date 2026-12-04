@@ -1,0 +1,14 @@
+{
+  "name": "@hmp/server",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "vitest run",
+    "dev": "wrangler dev"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-pool-workers": "0.23.0",
+    "vitest": "4.1.12",
+    "wrangler": "4.168.0"
+  }
+}
