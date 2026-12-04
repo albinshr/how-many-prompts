@@ -9,9 +9,15 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 const BIN = fileURLToPath(new URL('../bin/hmp.mjs', import.meta.url));
-const SVC = `hmp-test-${process.pid}`;
+const SVC = `hmp-test-${process.pid}-${crypto.randomUUID().slice(0, 8)}`;
 process.env.HMP_KEYCHAIN_SERVICE = SVC; // before importing auth
 process.env.HMP_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'hmp-proc-'));
+
+// Guard: the effective keychain service must never be the real one.
+{
+  const { KEYCHAIN_SERVICE } = await import('../src/paths.mjs');
+  assert.notEqual(KEYCHAIN_SERVICE, 'how-many-prompts');
+}
 
 // ---- fake server: our API + GitHub -----------------------------------------
 const received = [];
@@ -65,6 +71,7 @@ after(async () => {
   server.close();
   const { deleteToken } = await import('../src/auth.mjs');
   deleteToken('github');
+  deleteToken('gitlab');
 });
 
 function tmpenv(extra = {}) {

@@ -8,6 +8,14 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 const BIN = fileURLToPath(new URL('../bin/hmp.mjs', import.meta.url));
+const SVC = `hmp-test-${process.pid}-${crypto.randomUUID().slice(0, 8)}`;
+process.env.HMP_KEYCHAIN_SERVICE = SVC;
+
+// Guard: the effective keychain service must never be the real one.
+{
+  const { KEYCHAIN_SERVICE } = await import('../src/paths.mjs');
+  assert.notEqual(KEYCHAIN_SERVICE, 'how-many-prompts');
+}
 const sha = s => crypto.createHash('sha256').update(s).digest('hex');
 const CUTOFF = '2025-06-01T00:00:00.000Z';
 const BEFORE = '2025-01-01T00:00:00.000Z';
@@ -22,7 +30,8 @@ function tmp() {
   return { home, hmp };
 }
 const env = (h, extra = {}) => ({
-  ...process.env, HOME: h.home, HMP_HOME: h.hmp, HMP_NO_SYNC: '1', ...extra,
+  ...process.env, HOME: h.home, HMP_HOME: h.hmp, HMP_NO_SYNC: '1',
+  HMP_KEYCHAIN_SERVICE: SVC, ...extra,
 });
 const run = (args, o = {}) => new Promise(resolve => {
   const c = spawn(process.execPath, [BIN, ...args], { cwd: o.cwd ?? o.env?.HOME, env: o.env });
