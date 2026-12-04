@@ -11,13 +11,39 @@ const MIN_TS = Date.parse('2020-01-01T00:00:00Z');
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
-    if (request.method === 'GET') return getBadge(url, request, env, ctx);
+    if (request.method === 'GET') {
+      if (url.pathname.endsWith('.svg')) return getBadge(url, request, env, ctx);
+      return getPage(url, request, env, ctx);
+    }
     if (request.method === 'POST' && url.pathname === '/api/events') {
       return postEvents(request, env);
     }
     return new Response('not found', { status: 404 });
   },
 };
+
+// ---- Project resolution (shared by badge and page) -------------------------
+
+// -> {id, name, total} or null when the project is unknown to us and the host.
+async function resolveProject(host, rest, env) {
+  if (host === 'p') {
+    const row = await env.DB.prepare('SELECT id, name, total FROM projects WHERE id = ?')
+      .bind(rest).first();
+    return row ? { id: row.id, name: row.name, total: row.total } : null;
+  }
+  const nameLc = `${host}:${rest.toLowerCase()}`;
+  const row = await env.DB.prepare('SELECT id, name, total FROM projects WHERE name_lc = ?')
+    .bind(nameLc).first();
+  if (row) return row;
+  const id = await lookupRepoId(host, rest, env);
+  if (!id) return null;
+  const byId = await env.DB.prepare('SELECT id, name, total FROM projects WHERE id = ?')
+    .bind(`${host}:${id}`).first();
+  if (!byId) return null;
+  await env.DB.prepare('UPDATE projects SET name = ?, name_lc = ? WHERE id = ?')
+    .bind(rest, nameLc, `${host}:${id}`).run();
+  return { ...byId, name: rest };
+}
 
 // ---- Badge ----------------------------------------------------------------
 
@@ -34,35 +60,130 @@ async function getBadge(url, request, env, ctx) {
   if (cached) return cached;
 
   const style = url.searchParams.get('style') ?? 'flat';
-  let total = null;
-  if (host === 'p') {
-    const row = await env.DB.prepare('SELECT total FROM projects WHERE id = ?')
-      .bind(rest).first();
-    total = row?.total ?? null;
-  } else {
-    const nameLc = `${host}:${rest.toLowerCase()}`;
-    const row = await env.DB.prepare('SELECT id, total FROM projects WHERE name_lc = ?')
-      .bind(nameLc).first();
-    if (row) {
-      total = row.total;
-    } else {
-      const id = await lookupRepoId(host, rest, env);
-      if (id) {
-        const byId = await env.DB.prepare('SELECT total FROM projects WHERE id = ?')
-          .bind(`${host}:${id}`).first();
-        if (byId) {
-          total = byId.total;
-          await env.DB.prepare('UPDATE projects SET name = ?, name_lc = ? WHERE id = ?')
-            .bind(rest, nameLc, `${host}:${id}`).run();
-        }
-      }
-    }
-  }
-
-  const svg = countBadge(total > 0 ? total : null, style);
+  const proj = await resolveProject(host, rest, env);
+  const svg = countBadge(proj?.total > 0 ? proj.total : null, style);
   const res = new Response(svg, {
     headers: {
       'Content-Type': 'image/svg+xml; charset=utf-8',
+      'Cache-Control': 'public, max-age=60, s-maxage=60',
+    },
+  });
+  ctx.waitUntil(cache.put(request, res.clone()));
+  return res;
+}
+
+// ---- Project page ---------------------------------------------------------
+
+const AGENT_NAMES = {
+  'claude-code': 'Claude Code', codex: 'Codex', cursor: 'Cursor',
+  devin: 'Devin', gemini: 'Gemini CLI',
+};
+
+const esc = s => String(s)
+  .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+
+const PAGE_CSS = `
+:root{color-scheme:light dark}
+body{font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;max-width:760px;margin:0 auto;padding:32px 20px 48px;background:#fff;color:#1a1a1a}
+a{color:#6E44FF;text-decoration:none}
+h1{font-size:22px;margin:0 0 4px}
+.muted{color:#767676}
+.total{font-size:32px;font-weight:700;margin:16px 0 4px}
+.badge{margin:8px 0 24px}
+h2{font-size:14px;text-transform:uppercase;letter-spacing:.06em;color:#767676;margin:28px 0 10px}
+table{width:100%;border-collapse:collapse}
+td{padding:5px 0 5px 12px;font-variant-numeric:tabular-nums;white-space:nowrap}td:first-child{padding-left:0}
+.bar{height:8px;border-radius:4px;background:#6E44FF}
+footer{margin-top:40px;color:#767676;font-size:13px}
+@media (prefers-color-scheme:dark){
+body{background:#14101f;color:#e8e6f0}
+.muted,h2,footer{color:#9b93b8}
+}`;
+
+function chartSvg(days) {
+  const W = 720; const H = 110; const pad = 16;
+  const max = Math.max(1, ...days.map(d => d.n));
+  const bw = W / days.length;
+  const bars = days.map((d, i) => {
+    const h = Math.round(d.n / max * (H - pad));
+    return `<rect x="${(i * bw).toFixed(1)}" y="${H - pad - h}" width="${(bw - 1.5).toFixed(1)}" height="${h}" fill="#6E44FF" rx="1"><title>${d.day}: ${d.n}</title></rect>`;
+  }).join('');
+  return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="prompts per day">${bars}`
+    + `<text x="0" y="${H - 3}" font-size="10" fill="#9b93b8">${days[0].day}</text>`
+    + `<text x="${W}" y="${H - 3}" font-size="10" fill="#9b93b8" text-anchor="end">${days[days.length - 1].day}</text></svg>`;
+}
+
+function shell(title, body) {
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>${PAGE_CSS}</style></head><body>${body}<footer>Add yours: <code>npx how-many-prompts</code></footer></body></html>`;
+}
+
+async function renderPage(proj, host, path, env) {
+  const p_ = host === 'p';
+  const name = p_ ? 'Unverified project' : proj.name;
+  const today = new Date();
+  const cutoff = new Date(today - 89 * DAY_MS).toISOString().slice(0, 10);
+  const [{ results: dayRows }, { results: agentRows }] = await env.DB.batch([
+    env.DB.prepare('SELECT day, SUM(n) n FROM counts WHERE project = ? AND day >= ? GROUP BY day')
+      .bind(proj.id, cutoff),
+    env.DB.prepare('SELECT agent, SUM(n) n FROM counts WHERE project = ? GROUP BY agent ORDER BY n DESC')
+      .bind(proj.id),
+  ]);
+  const byDay = new Map(dayRows.map(r => [r.day, r.n]));
+  const days = [];
+  for (let i = 89; i >= 0; i--) {
+    const d = new Date(today - i * DAY_MS).toISOString().slice(0, 10);
+    days.push({ day: d, n: byDay.get(d) ?? 0 });
+  }
+
+  const heading = p_
+    ? `<h1>Unverified project</h1><p class="muted">Not linked to a GitHub or GitLab repo</p>`
+    : `<h1><a href="https://${host}.com/${esc(proj.name)}">${esc(proj.name)}</a></h1>`;
+  const rows = agentRows.map(r => {
+    const pct = Math.round(r.n / proj.total * 100);
+    return `<tr><td>${esc(AGENT_NAMES[r.agent] ?? r.agent)}</td>`
+      + `<td style="text-align:right">${r.n.toLocaleString('en-US')}</td>`
+      + `<td style="text-align:right;width:3em">${pct}%</td>`
+      + `<td style="width:40%"><div class="bar" style="width:${pct}%"></div></td></tr>`;
+  }).join('');
+  const body = `${heading}`
+    + `<p class="muted">${esc(proj.id)}</p>`
+    + `<img class="badge" src="${path}.svg" alt="prompt count badge">`
+    + `<p class="total">${proj.total.toLocaleString('en-US')} prompts</p>`
+    + `<h2>Last 90 days</h2>${chartSvg(days)}`
+    + `<h2>By agent</h2><table>${rows}</table>`;
+  return shell(`${name}: ${proj.total.toLocaleString('en-US')} prompts`, body);
+}
+
+function renderUntracked(host, rest, path) {
+  const name = host === 'p' ? 'Unverified project' : rest;
+  const body = `<h1>${esc(name)}</h1>`
+    + `<img class="badge" src="${path}.svg" alt="prompt count badge">`
+    + `<p>${esc(name)} isn't tracked yet.</p>`;
+  return shell(`${name} isn't tracked yet`, body);
+}
+
+async function getPage(url, request, env, ctx) {
+  const m = url.pathname.match(/^\/(github|gitlab|p)\/(.+)$/);
+  if (!m) return new Response('not found', { status: 404 });
+  const [, host, rest] = m;
+  if (host === 'github' && rest.split('/').length !== 2) {
+    return new Response('not found', { status: 404 });
+  }
+
+  const cache = caches.default;
+  const cached = await cache.match(request);
+  if (cached) return cached;
+
+  const proj = await resolveProject(host, rest, env);
+  const tracked = proj && proj.total > 0;
+  const html = tracked
+    ? await renderPage(proj, host, url.pathname, env)
+    : renderUntracked(host, rest, url.pathname);
+  const res = new Response(html, {
+    status: tracked ? 200 : 404,
+    headers: {
+      'Content-Type': 'text/html; charset=utf-8',
       'Cache-Control': 'public, max-age=60, s-maxage=60',
     },
   });

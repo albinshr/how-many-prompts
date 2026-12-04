@@ -40,10 +40,16 @@ npx how-many-prompts
 | Claude Code | `UserPromptSubmit` | `~/.claude/settings.json` |
 | Codex | `UserPromptSubmit` | `~/.codex/hooks.json` |
 | Cursor | `beforeSubmitPrompt` | `~/.cursor/hooks.json` |
-| Devin Desktop / Windsurf | `pre_user_prompt` | `~/.codeium/windsurf/hooks.json` |
+| Devin Desktop / Devin CLI | `UserPromptSubmit` | `~/.config/devin/config.json` |
+| Windsurf (no Devin installed) | `pre_user_prompt` | `~/.codeium/windsurf/hooks.json` |
 | Gemini CLI | `BeforeAgent` | `~/.gemini/settings.json` |
 
-To verify: Cursor skips the hook in `-p` mode, and we haven't confirmed that the Windsurf payload includes `cwd`.
+Verified:
+
+- Devin runs the hooks in `~/.claude/settings.json`, its own config and the Windsurf file for the same prompt. All three get the same per-turn id (`prompt_id`, or `execution_id` in the Windsurf format), so `turn_id` collapses them into one count.
+- The Devin and Windsurf payloads have no `cwd`. The hook runs in the project root, and `DEVIN_PROJECT_DIR` is set.
+- The Cursor CLI (`cursor-agent`, including `-p`) doesn't run `beforeSubmitPrompt`, so only prompts from the Cursor IDE count.
+- Codex asks the user to trust a new hook once before it runs it.
 
 A prompt is a message a person submitted. Tool results, subagent turns and retries don't count.
 
@@ -121,6 +127,10 @@ Styles, chosen with `?style=`, the same names as shields.io:
 
 Reference SVGs: `design/badge/svg/`, rendered by `design/badge/generate.mjs`.
 
-## Open questions
+## Backend
 
-1. Backend stack. Requirements: low cost per badge view, no cold starts, atomic counters, edge caching.
+Cloudflare Workers with D1, in `server/`.
+
+- Workers run as isolates, so there are no cold starts. A badge view is one Worker request answered from the edge cache (`max-age=60`); D1 is read only on a cache miss.
+- Counters are atomic without Durable Objects. D1 runs all writes on one SQLite primary, and each upload is one `db.batch()` transaction: increment the count and total only if the `turn_id` is new, then record the `turn_id`.
+- The server never stores a host token. It keeps a hash of it mapped to the user id, plus push-access results, each for 24 hours.
