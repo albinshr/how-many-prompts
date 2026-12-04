@@ -1,6 +1,25 @@
 # how many prompts?
 
+[![prompts](https://howmanyprompts.dev/github/albinshr/how-many-prompts.svg)](https://howmanyprompts.dev/github/albinshr/how-many-prompts)
+
 see how many prompts were sent per project
+
+## Badge
+
+Run `npx how-many-prompts` in your repo. It prints the snippet for that repo:
+
+```md
+[![prompts](https://howmanyprompts.dev/github/OWNER/REPO.svg)](https://howmanyprompts.dev/github/OWNER/REPO)
+```
+
+Add `?style=flat-square` or `?style=for-the-badge` to the image URL for the other styles:
+
+| Style | Preview |
+|---|---|
+| `flat` (default) | ![flat](design/badge/svg/flat.svg) |
+| `flat-square` | ![flat-square](design/badge/svg/flat-square.svg) |
+| `for-the-badge` | ![for-the-badge](design/badge/svg/for-the-badge.svg) |
+| not tracked | ![not tracked](design/badge/svg/not-tracked.svg) |
 
 ## Develop and test
 
