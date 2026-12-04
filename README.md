@@ -2,6 +2,8 @@
 
 [![prompts](https://howmanyprompts.dev/github/albinshr/how-many-prompts.svg)](https://howmanyprompts.dev/github/albinshr/how-many-prompts)
 
+A README badge that counts the AI prompts that went into a project. It updates on its own from Claude Code, Codex, Cursor, Devin and Gemini CLI. Prompt text never leaves your machine.
+
 ## Install
 
 ```bash
