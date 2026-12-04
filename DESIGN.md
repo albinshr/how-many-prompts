@@ -119,7 +119,7 @@ Styles, chosen with `?style=`, the same names as shields.io:
 - `flat-square`: 20px, square corners, no gradient.
 - `for-the-badge`: 28px, square, uppercase, letter-spaced label, bold count.
 
-Reference SVGs: `design/badge/svg/F-*.svg`, rendered by `design/badge/generate.mjs`.
+Reference SVGs: `design/badge/svg/`, rendered by `design/badge/generate.mjs`.
 
 ## Open questions
 

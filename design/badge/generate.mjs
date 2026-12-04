@@ -1,4 +1,4 @@
-// Badge generator for the chosen design (F · Two-tone bubble).
+// Badge generator for the chosen design: two-tone bubble.
 // Renders shields.io-compatible SVG badges to svg/. Node only, no deps.
 
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -118,9 +118,9 @@ function esc(s) {
   return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
-// ---- F · Two-tone bubble --------------------------------------------------
+// ---- Two-tone bubble ------------------------------------------------------
 const STYLES_LIST = ['flat', 'flat-square', 'for-the-badge'];
-const STATES = ['7', '342', '1.2k', '48k', '1.3M', 'not tracked'];
+const STATES = ['7', '342', '48k', '1.3M', 'not tracked'];
 const GREY = '#9f9f9f';
 
 const files = [];
@@ -130,11 +130,11 @@ function emit(name, svg) {
 }
 
 for (const style of STYLES_LIST) {
-  emit(`F-${style}-1.2k.svg`, badge({ label: 'prompts', value: '1.2k', style }));
+  emit(`${style}.svg`, badge({ label: 'prompts', value: '1.2k', style }));
 }
 for (const st of STATES) {
   const notTracked = st === 'not tracked';
-  emit(`F-flat-${notTracked ? 'not-tracked' : st}.svg`, badge({
+  emit(notTracked ? 'not-tracked.svg' : `count-${st}.svg`, badge({
     label: 'prompts', value: st,
     color: notTracked ? GREY : '#6E44FF', style: 'flat',
   }));
