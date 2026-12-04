@@ -1,0 +1,1 @@
+{"name":"how-many-prompts-monorepo","private":true,"type":"module","workspaces":["cli","server"],"scripts":{"test":"node --test 'shared/**/*.test.mjs'"}}
