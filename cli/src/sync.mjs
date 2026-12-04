@@ -90,7 +90,7 @@ export async function runSync({ wait = false } = {}) {
   }
 }
 
-// Credit counted+duplicate across the batch's projects, proportionally.
+// Credit counted events across the batch's projects, proportionally.
 function addSent(batch, credit) {
   if (!credit) return;
   const s = readJson('state.json', { published: [], ignored: [] });
@@ -172,7 +172,7 @@ async function processEvents(events, state) {
         try { resp = await res.json(); } catch { await res.text(); }
       } catch {}
       if (status === 200) {
-        addSent(batch, (resp.counted ?? 0) + (resp.duplicate ?? 0));
+        addSent(batch, resp.counted ?? 0);
         if (state.authError) setAuthError(false);
       } else if (status === 400) {
         logSync(`dropped ${batch.length} malformed events (400)`);

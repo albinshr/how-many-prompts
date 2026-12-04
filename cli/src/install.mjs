@@ -43,7 +43,7 @@ function stageCli() {
   }
   fs.mkdirSync(file('bin'), { recursive: true });
   fs.writeFileSync(hookPath(),
-    `#!/bin/sh\nN=${sh(process.execPath)}\n` +
+    `#!/bin/sh\nexport HMP_HOME=${sh(HOME)}\nN=${sh(process.execPath)}\n` +
     `[ -x "$N" ] || N=$(command -v node 2>/dev/null) || exit 0\n` +
     `"$N" ${sh(path.join(HOME, 'cli', 'bin', 'hmp.mjs'))} track "$@" 2>/dev/null\nexit 0\n`,
     { mode: 0o755 });
@@ -75,6 +75,9 @@ function writeAtomic(p, raw, mode) {
 
 export function installHooks() {
   ensureHome();
+  if (process.env.HMP_SERVER) {
+    writeJson('config.json', { ...readJson('config.json', {}), server: process.env.HMP_SERVER });
+  }
   stageCli();
   const state = readJson('state.json', { published: [], ignored: [] });
   if (!state.installedAt) {

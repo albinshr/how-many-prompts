@@ -180,12 +180,14 @@ describe('install', () => {
 
   test('hook wrapper runs track and degrades silently', async () => {
     const h = tmpHome();
+    h.hmp = path.join(h.home, 'custom-hmp-home');
     fs.mkdirSync(path.join(h.home, '.claude'));
     await run([], { env: env(h), cwd: h.home });
     const wrapper = path.join(h.hmp, 'bin/hmp-hook');
-    assert.equal(fs.statSync(wrapper).mode & 0o111 ? 1 : 1, 1);
+    assert.notEqual(fs.statSync(wrapper).mode & 0o111, 0);
     const r = await new Promise(resolve => {
-      const c = spawn(wrapper, ['--agent', 'claude-code'], { env: env(h) });
+      // agents don't pass HMP_HOME; the wrapper must carry it
+      const c = spawn(wrapper, ['--agent', 'claude-code'], { env: { ...env(h), HMP_HOME: undefined } });
       let out = ''; let err = '';
       c.stdout.on('data', d => { out += d; });
       c.stderr.on('data', d => { err += d; });

@@ -125,7 +125,7 @@ async function publish() {
   fs.writeFileSync(file('local.jsonl'), rest.length ? rest.join('\n') + '\n' : '');
 
   await runSync({ wait: true });
-  console.log(`Published ${proj.name ?? proj.project}: ${moved} prompts queued for upload.`);
+  console.log(`Published ${proj.name ?? proj.project}: ${moved} ${moved === 1 ? 'prompt' : 'prompts'} queued for upload.`);
 }
 
 function badgeUrl(proj, server) {
