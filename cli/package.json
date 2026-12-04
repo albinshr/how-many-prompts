@@ -1,0 +1,9 @@
+{
+  "name": "how-many-prompts",
+  "version": "0.1.0",
+  "type": "module",
+  "bin": { "hmp": "bin/hmp.mjs", "how-many-prompts": "bin/hmp.mjs" },
+  "files": ["bin", "src"],
+  "engines": { "node": ">=18" },
+  "scripts": { "test": "node --test 'test/**/*.test.mjs'" }
+}

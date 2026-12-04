@@ -1,1 +1,1 @@
-{"name":"how-many-prompts-monorepo","private":true,"type":"module","workspaces":["server"],"scripts":{"test":"node --test 'shared/**/*.test.mjs' && npm -w server test"}}
+{"name":"how-many-prompts-monorepo","private":true,"type":"module","workspaces":["cli","server"],"scripts":{"test":"node --test 'shared/**/*.test.mjs' && npm -w server test && npm -w cli test"}}
