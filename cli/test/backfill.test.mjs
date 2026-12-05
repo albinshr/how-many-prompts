@@ -26,7 +26,7 @@ function tmp() {
   const hmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hmp-bh-'));
   // pretend hooks were installed a while ago
   fs.writeFileSync(path.join(hmp, 'state.json'),
-    JSON.stringify({ published: [], ignored: [], installedAt: CUTOFF }));
+    JSON.stringify({ ignored: [], installedAt: CUTOFF }));
   return { home, hmp };
 }
 const env = (h, extra = {}) => ({

@@ -1,13 +1,13 @@
 # Development
 
-You need Node 18 or newer (the repo is developed on Node 24) and git. The local server runs on wrangler, which `npm install` installs.
+You need Node 22.12 or newer for repository development (the repo is developed on Node 24) and git. The published CLI still supports Node 18. The local server runs on wrangler, which `npm install` installs.
 
 ```bash
 npm install
 npm test
 ```
 
-`npm test` runs three suites: the badge renderer against the reference SVGs in `design/badge/svg/`, the server on a local D1 database with GitHub and GitLab mocked, and the CLI. The CLI tests use temp folders and throwaway keychain entries, so they don't touch your agent configs or your real login.
+`npm test` runs three suites: the badge renderer against the reference SVGs in `design/badge/svg/`, the server on a local D1 database with GitHub mocked, and the CLI. The CLI tests use temp folders and throwaway keychain entries, so they don't touch your agent configs or your real login.
 
 ## Run the server locally
 
@@ -21,22 +21,26 @@ The server listens on http://localhost:8787. Try these pages:
 
 - `/github/OWNER/REPO.svg` for the badge (`?style=flat-square` or `?style=for-the-badge` for the other styles)
 - `/github/OWNER/REPO` for the project page
+- `/leaderboards/projects` and `/leaderboards/agents` for the leaderboards (`?window=7d`, `?window=30d` or `?window=all`)
 - `/github/torvalds/linux.svg` for the "not tracked" badge
 
 ## Try the CLI against the local server
 
 These commands use a scratch data folder so your real `~/.how-many-prompts` stays empty. They do add our hook to the agent configs on your machine. Run the uninstall at the end to put them back exactly as they were.
 
-1. Sign in. No GitHub App exists yet, so `hmp login` can't run the device flow. For local testing, store your `gh` token where the CLI looks for it. Run this from the repo root:
+1. Sign in. Until a real OAuth client ID is built in, local development can explicitly use the broader GitHub CLI token:
 
    ```bash
-   gh auth token | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",async()=>{const {setToken}=await import("./cli/src/auth.mjs");setToken("github",JSON.stringify({access_token:s.trim()}))})'
+   export HMP_HOME=/tmp/hmp-dev HMP_SERVER=http://localhost:8787 HMP_KEYCHAIN_SERVICE=hmp-dev HMP_ALLOW_GH_CLI_TOKEN=1
+   node /path/to/how-many-prompts/cli/bin/hmp.mjs login
    ```
+
+   Do not use this fallback in the published CLI. It grants broader access than the no-scope device-flow token.
 
 2. Install the hooks and point them at the local server. Run this inside a GitHub repo you can push to:
 
    ```bash
-   export HMP_HOME=/tmp/hmp-dev HMP_SERVER=http://localhost:8787
+   export HMP_HOME=/tmp/hmp-dev HMP_SERVER=http://localhost:8787 HMP_KEYCHAIN_SERVICE=hmp-dev
    node /path/to/how-many-prompts/cli/bin/hmp.mjs
    ```
 
@@ -46,28 +50,100 @@ These commands use a scratch data folder so your real `~/.how-many-prompts` stay
 
    ```bash
    node /path/to/how-many-prompts/cli/bin/hmp.mjs status
-   curl -s "http://localhost:8787/github/OWNER/REPO.svg?nocache=$RANDOM"
+   curl -s "http://localhost:8787/github/OWNER/REPO.svg"
    ```
 
-   The badge allows 60 seconds of caching. The `nocache` parameter skips it.
+   The badge allows 60 seconds of caching. If it was requested before the prompt, wait a minute and retry.
 
-4. Private repos: in a private repo, `status` shows the prompt under `local only` and the badge stays "not tracked". Run `hmp publish` to upload it.
+4. Private and non-GitHub repos: `status` explains that they are not counted, and sync drops their queued events without uploading them.
 
 5. Clean up:
 
    ```bash
    node /path/to/how-many-prompts/cli/bin/hmp.mjs uninstall
-   security delete-generic-password -s how-many-prompts -a github
+   security delete-generic-password -s hmp-dev -a github
    rm -rf /tmp/hmp-dev
    ```
 
    Keep `HMP_HOME` set when you run the uninstall. It reads its backups from that folder. The `security` command removes the token on macOS.
 
+## Deploy the server
+
+1. Register `howmanyprompts.dev` and add it as an active zone in your Cloudflare account. If another registrar holds it, point the domain at the Cloudflare nameservers.
+2. Ensure the Cloudflare account has a `workers.dev` subdomain. Cron trigger creation fails without one, even when the Worker uses only a custom domain.
+3. Log in and deploy. Wrangler automatically creates the `hmp` D1 database because `wrangler.toml` has no `database_id`:
+
+   ```bash
+   cd server
+   npx wrangler login
+   npx wrangler deploy
+   ```
+
+   The `custom_domain` route in `wrangler.toml` makes Cloudflare create the DNS record and certificate for `howmanyprompts.dev`.
+
+4. Apply migrations:
+
+   ```bash
+   npx wrangler d1 migrations apply hmp --remote
+   ```
+
+5. Add a dedicated public-read GitHub token as the `GITHUB_TOKEN` secret, then configure the ingest rate-limiting rule. Exact limits and cost notes are in `OPERATIONS.md`.
+
+   ```bash
+   npx wrangler secret put GITHUB_TOKEN
+   ```
+
+6. Verify the badge:
+
+   ```bash
+   curl -sS -o /dev/null -w '%{http_code} %{content_type}\n' https://howmanyprompts.dev/github/albinshr/how-many-prompts.svg
+   ```
+
+   It should print `200 image/svg+xml; charset=utf-8`. If `README.md` still has the local placeholder badge, restore the dynamic badge:
+
+   ```md
+   [![prompts](https://howmanyprompts.dev/github/albinshr/how-many-prompts.svg)](https://howmanyprompts.dev/github/albinshr/how-many-prompts)
+   ```
+
+## Prepare a public release
+
+1. Create the GitHub OAuth App users will sign in through. In GitHub, open **Settings → Developer settings → OAuth Apps → New OAuth App**:
+   - Name: `how many prompts?`
+   - Homepage URL: `https://howmanyprompts.dev`
+   - Authorization callback URL: `https://howmanyprompts.dev/` (device flow does not use it, but GitHub requires one)
+   - Enable **Device Flow** in the app settings after creation
+   - Enable expiring user tokens when GitHub offers the option; the CLI stores and uses the refresh token
+2. Put only the public client ID in `DEFAULT_GITHUB_CLIENT_ID` in `cli/src/paths.mjs`. Never put the client secret in the CLI or repository. The device flow does not need it.
+3. Run the release check:
+
+   ```bash
+   npm run release:check
+   ```
+
+4. Apply additive server migrations first when they changed, then deploy the server:
+
+   ```bash
+   cd server
+   npx wrangler deploy
+   ```
+
+5. Commit and push the release commit, then publish npm and tag the release:
+
+   ```bash
+   npm publish --workspace cli --access public
+   git tag v1.0.0
+   git push origin main --tags
+   ```
+
+Version 1 supports public GitHub repositories. The device-flow sign-in intentionally requests no repository scope. It can read public repository metadata and the caller's permission fields. Private and non-GitHub repositories are not counted.
+
 ## Environment variables
 
 | Variable | Default | Use |
 |---|---|---|
-| `HMP_HOME` | `~/.how-many-prompts` | Where the queue, state and hook live |
+| `HMP_HOME` | `~/.how-many-prompts` | Dedicated folder for the queue, state, staged CLI and hook; do not reuse a general-purpose folder |
 | `HMP_SERVER` | `https://howmanyprompts.dev` | Server for uploads, saved at install |
-| `HMP_GITHUB_CLIENT_ID` | empty | GitHub App client ID for `hmp login` |
-| `HMP_GITLAB_CLIENT_ID` | empty | GitLab app client ID for `hmp login gitlab` |
+| `HMP_GITHUB_CLIENT_ID` | empty | GitHub OAuth App client ID for `hmp login` |
+| `HMP_ALLOW_GH_CLI_TOKEN` | unset | Development-only opt-in to use the broader `gh auth token` fallback |
+| `HMP_KEYCHAIN_SERVICE` | `how-many-prompts` | OS credential entry name; use a separate value in tests |
+| `HMP_NO_SYNC` | unset | Set to `1` to stop automatic background uploads while debugging |

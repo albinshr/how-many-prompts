@@ -1,7 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import crypto from 'node:crypto';
-import { GITHUB_API, GITLAB, readJson, writeJson } from './paths.mjs';
-import { getToken } from './auth.mjs';
+import { GITHUB_API, readJson, writeJson } from './paths.mjs';
 
 const CACHE_MS = 24 * 3600 * 1000;
 
@@ -26,10 +24,6 @@ export function parseRemote(url) {
 
 const clean = p => p.replace(/\.git\/?$/, '').replace(/\/$/, '');
 
-function projects() {
-  return readJson('projects.json', { remotes: {} });
-}
-
 export async function resolveProject(cwd) {
   let top;
   try {
@@ -45,55 +39,32 @@ export async function resolveProject(cwd) {
   }
   const parsed = parseRemote(remote);
   if (!parsed) return { hold: true };
-  const key = `${parsed.host}:${parsed.path.toLowerCase()}`;
+  if (parsed.host !== 'github.com') return { unsupported: true, name: parsed.path };
 
-  const store = projects();
+  const key = `${parsed.host}:${parsed.path.toLowerCase()}`;
+  const store = readJson('projects.json', { remotes: {} });
   const cached = store.remotes[key];
   if (cached && Date.now() - cached.at < CACHE_MS) return cached;
 
-  let result;
-  if (parsed.host === 'github.com') {
-    result = await lookupGithub(parsed.path, key);
-  } else if (parsed.host === 'gitlab.com') {
-    result = await lookupGitlab(parsed.path, key);
-  } else {
-    if (!store.pids?.[key]) {
-      (store.pids ??= {})[key] = `p_${[...crypto.randomBytes(24)]
-        .map(b => 'abcdefghijklmnopqrstuvwxyz0123456789'[b % 36]).join('')}`;
-    }
-    result = { project: store.pids[key], name: parsed.path, private: true, unverified: true };
-  }
-  if (!result || result.hold) return { hold: true };
+  const result = await lookupGithub(parsed.path);
+  if (!result) return { hold: true };
   result.at = Date.now();
   store.remotes[key] = result;
   writeJson('projects.json', store);
   return result;
 }
 
-async function lookupGithub(path, key) {
+async function lookupGithub(path) {
   try {
-    const token = await getToken("github");
-    const headers = { 'User-Agent': 'how-many-prompts', Accept: 'application/vnd.github+json' };
-    if (token) headers.Authorization = `Bearer ${token}`;
-    const res = await fetch(`${GITHUB_API}/repos/${path}`, { headers });
-    if (!res.ok) return { hold: true };
+    const res = await fetch(`${GITHUB_API}/repos/${path}`, {
+      headers: { 'User-Agent': 'how-many-prompts', Accept: 'application/vnd.github+json' },
+    });
+    if (res.status === 404) return { unsupported: true, name: path };
+    if (!res.ok) return null;
     const repo = await res.json();
-    return { project: `github:${repo.id}`, name: repo.full_name, private: repo.private };
+    if (repo.private) return { unsupported: true, name: repo.full_name ?? path };
+    return { project: `github:${repo.id}`, name: repo.full_name };
   } catch {
-    return { hold: true };
-  }
-}
-
-async function lookupGitlab(path) {
-  try {
-    const token = await getToken('gitlab');
-    const headers = {};
-    if (token) headers.Authorization = `Bearer ${token}`;
-    const res = await fetch(`${GITLAB}/api/v4/projects/${encodeURIComponent(path)}`, { headers });
-    if (!res.ok) return { hold: true };
-    const p = await res.json();
-    return { project: `gitlab:${p.id}`, name: p.path_with_namespace, private: p.visibility !== 'public' };
-  } catch {
-    return { hold: true };
+    return null;
   }
 }

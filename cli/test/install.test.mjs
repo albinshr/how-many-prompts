@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { spawn, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
@@ -21,7 +22,7 @@ function tmpHome() {
   return { home, hmp: path.join(home, '.how-many-prompts') };
 }
 const env = (h, extra = {}) => ({
-  ...process.env, HOME: h.home, HMP_HOME: h.hmp, HMP_NO_SYNC: '1',
+  ...process.env, HOME: h.home, USERPROFILE: h.home, HMP_HOME: h.hmp, HMP_NO_SYNC: '1',
   HMP_KEYCHAIN_SERVICE: SVC, ...extra,
 });
 const run = (args, o = {}) => new Promise(resolve => {
@@ -44,6 +45,10 @@ const rd = (h, rel) => {
   try { return fs.readFileSync(path.join(h.home, rel), 'utf8'); } catch { return null; }
 };
 const exists = (h, rel) => fs.existsSync(path.join(h.home, rel));
+
+const spawnHook = (wrapper, args, options) => process.platform === 'win32'
+  ? spawn('cmd.exe', ['/c', wrapper, ...args], options)
+  : spawn(wrapper, args, options);
 
 const CLAUDE_FIXTURE = `{
   "hooks": {
@@ -147,6 +152,20 @@ describe('install', () => {
     assert.ok(exists(h, '.codex/hooks.json'));
   });
 
+  test('unexpected hook shapes are preserved and skipped', async () => {
+    const h = tmpHome();
+    const claudeOrig = JSON.stringify({ hooks: { UserPromptSubmit: { not: 'an array' } } }, null, 2) + '\n';
+    const codexOrig = JSON.stringify({ hooks: 'not an object' }, null, 2) + '\n';
+    write(h, '.claude/settings.json', claudeOrig);
+    write(h, '.codex/hooks.json', codexOrig);
+    const r = await run([], { env: env(h), cwd: h.home });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(rd(h, '.claude/settings.json'), claudeOrig);
+    assert.equal(rd(h, '.codex/hooks.json'), codexOrig);
+    assert.ok(!r.stdout.includes('claude-code: hook added'));
+    assert.ok(r.stdout.includes('unexpected hook shape'));
+  });
+
   test('user edits after install survive uninstall', async () => {
     const h = tmpHome();
     fs.mkdirSync(path.join(h.home, '.cursor'));
@@ -183,11 +202,11 @@ describe('install', () => {
     h.hmp = path.join(h.home, 'custom-hmp-home');
     fs.mkdirSync(path.join(h.home, '.claude'));
     await run([], { env: env(h), cwd: h.home });
-    const wrapper = path.join(h.hmp, 'bin/hmp-hook');
-    assert.notEqual(fs.statSync(wrapper).mode & 0o111, 0);
+    const wrapper = path.join(h.hmp, process.platform === 'win32' ? 'bin/hmp-hook.cmd' : 'bin/hmp-hook');
+    if (process.platform !== 'win32') assert.notEqual(fs.statSync(wrapper).mode & 0o111, 0);
     const r = await new Promise(resolve => {
       // agents don't pass HMP_HOME; the wrapper must carry it
-      const c = spawn(wrapper, ['--agent', 'claude-code'], { env: { ...env(h), HMP_HOME: undefined } });
+      const c = spawnHook(wrapper, ['--agent', 'claude-code'], { env: { ...env(h), HMP_HOME: undefined } });
       let out = ''; let err = '';
       c.stdout.on('data', d => { out += d; });
       c.stderr.on('data', d => { err += d; });
@@ -201,11 +220,13 @@ describe('install', () => {
     assert.equal(JSON.parse(q[0]).agent, 'claude-code');
 
     // bogus baked node path, node not on PATH -> silent exit 0
-    const broken = fs.readFileSync(wrapper, 'utf8').replace(/^N='.*'$/m, "N='/bogus/node'");
+    const broken = process.platform === 'win32'
+      ? fs.readFileSync(wrapper, 'utf8').replace(/^set "HMP_NODE=.*"\r?$/m, 'set "HMP_NODE=C:\\bogus\\node.exe"')
+      : fs.readFileSync(wrapper, 'utf8').replace(/^N='.*'$/m, "N='/bogus/node'");
     fs.writeFileSync(wrapper, broken);
     const r2 = await new Promise(resolve => {
-      const c = spawn(wrapper, ['--agent', 'claude-code'], {
-        env: { PATH: '/nonexistent', HOME: h.home, HMP_HOME: h.hmp },
+      const c = spawnHook(wrapper, ['--agent', 'claude-code'], {
+        env: { ...process.env, PATH: process.platform === 'win32' ? 'C:\\nonexistent' : '/nonexistent', HOME: h.home, HMP_HOME: h.hmp },
       });
       let out = ''; let err = '';
       c.stdout.on('data', d => { out += d; });
@@ -236,12 +257,36 @@ describe('install', () => {
     assert.ok(exists(h, '.how-many-prompts/cli/src/track.mjs'));
     // hook still works
     const w = await new Promise(resolve => {
-      const c = spawn(path.join(h.hmp, 'bin/hmp-hook'), ['--agent', 'claude-code'], { env: env(h) });
+      const c = spawnHook(path.join(h.hmp, process.platform === 'win32' ? 'bin/hmp-hook.cmd' : 'bin/hmp-hook'), ['--agent', 'claude-code'], { env: env(h) });
       c.stdin.end('{}');
       c.on('exit', status => resolve(status));
     });
     assert.equal(w, 0);
     assert.equal(rd(h, '.how-many-prompts/queue.jsonl').trim().split('\n').length, 1);
+  });
+
+  test('install refuses to replace an unrecognized cli directory', async () => {
+    const h = tmpHome();
+    fs.mkdirSync(path.join(h.hmp, 'cli'), { recursive: true });
+    fs.writeFileSync(path.join(h.hmp, 'cli', 'user.txt'), 'keep me');
+    fs.mkdirSync(path.join(h.home, '.claude'));
+    const r = await run([], { env: env(h), cwd: h.home });
+    assert.equal(r.status, 1);
+    assert.equal(rd(h, '.how-many-prompts/cli/user.txt'), 'keep me');
+    assert.ok(!exists(h, '.claude/settings.json'));
+    assert.ok((r.stdout + r.stderr).includes('refusing to replace'));
+  });
+
+  test('uninstall preserves unrelated files in bin and backups', async () => {
+    const h = tmpHome();
+    fs.mkdirSync(path.join(h.home, '.claude'));
+    await run([], { env: env(h), cwd: h.home });
+    fs.writeFileSync(path.join(h.hmp, 'bin', 'user.txt'), 'keep bin');
+    fs.writeFileSync(path.join(h.hmp, 'backups', 'user.txt'), 'keep backup');
+    const r = await run(['uninstall'], { env: env(h), cwd: h.home });
+    assert.equal(r.status, 0);
+    assert.equal(rd(h, '.how-many-prompts/bin/user.txt'), 'keep bin');
+    assert.equal(rd(h, '.how-many-prompts/backups/user.txt'), 'keep backup');
   });
 
   test('uninstall leaves files without our marker byte-identical', async () => {
@@ -254,14 +299,36 @@ describe('install', () => {
   });
 
   test('backup restore keeps the file mode', async () => {
+    if (process.platform === 'win32') return;
     const h = tmpHome();
     const p = write(h, '.claude/settings.json', CLAUDE_FIXTURE);
     fs.chmodSync(p, 0o600);
     await run([], { env: env(h), cwd: h.home });
-    assert.equal(fs.statSync(p).mode & 0o777, 0o600);
+    if (process.platform !== 'win32') assert.equal(fs.statSync(p).mode & 0o777, 0o600);
     await run(['uninstall'], { env: env(h), cwd: h.home });
-    assert.equal(fs.statSync(p).mode & 0o777, 0o600);
+    if (process.platform !== 'win32') assert.equal(fs.statSync(p).mode & 0o777, 0o600);
     assert.equal(rd(h, '.claude/settings.json'), CLAUDE_FIXTURE);
+  });
+
+  test('hook command quotes apostrophes in the data path', async () => {
+    if (process.platform === 'win32') return;
+    const h = tmpHome();
+    h.hmp = path.join(h.home, "hmp-'data");
+    fs.mkdirSync(path.join(h.home, '.claude'));
+    await run([], { env: env(h), cwd: h.home });
+    const settings = JSON.parse(rd(h, '.claude/settings.json'));
+    const command = settings.hooks.UserPromptSubmit[0].hooks[0].command;
+    const r = await new Promise(resolve => {
+      const c = spawn('sh', ['-c', command], { env: env(h) });
+      let out = ''; let err = '';
+      c.stdout.on('data', d => { out += d; });
+      c.stderr.on('data', d => { err += d; });
+      c.stdin.end(JSON.stringify({ cwd: h.home }));
+      c.on('exit', status => resolve({ status, out, err }));
+    });
+    assert.equal(r.status, 0);
+    assert.equal(r.out + r.err, '');
+    assert.equal(rd(h, "hmp-'data/queue.jsonl").trim().split('\n').length, 1);
   });
 
   test('codex prints trust note', async () => {

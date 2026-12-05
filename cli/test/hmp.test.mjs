@@ -26,6 +26,7 @@ let userResponse = { status: 200, body: { id: 7, login: 'tester' } };
 const repoResponses = new Map();
 let deviceScript = [];
 const polls = [];
+const deviceStarts = [];
 
 const server = http.createServer(async (req, res) => {
   const chunks = [];
@@ -50,6 +51,7 @@ const server = http.createServer(async (req, res) => {
     return send(userResponse.status, userResponse.body);
   }
   if (u.pathname === '/login/device/code' && req.method === 'POST') {
+    deviceStarts.push(body);
     return send(200, {
       device_code: 'dc-1', user_code: 'ABCD-1234',
       verification_uri: 'http://x/verify', interval: 1, expires_in: 900,
@@ -70,8 +72,7 @@ before(async () => {
 after(async () => {
   server.close();
   const { deleteToken } = await import('../src/auth.mjs');
-  deleteToken('github');
-  deleteToken('gitlab');
+  deleteToken();
 });
 
 function tmpenv(extra = {}) {
@@ -118,7 +119,7 @@ const lines = f => {
 
 const tokenize = async (token = 'tok') => {
   const { setToken } = await import('../src/auth.mjs');
-  setToken('github', JSON.stringify({ access_token: token }));
+  setToken(JSON.stringify({ access_token: token }));
 };
 
 // ---- 1-2: track -------------------------------------------------------------
@@ -247,26 +248,31 @@ describe('sync', () => {
     assert.equal(lines(path.join(env.HMP_HOME, 'held.jsonl')).length, 0);
   });
 
-  test('private repo stays local until publish', async () => {
+  test('sync sends at most ten events per request for free-tier D1 limits', async () => {
+    received.splice(0);
+    const env = tmpenv();
+    const repo = mkRepo(env);
+    repoResponses.set('o/pub', { status: 200, body: { id: 11, full_name: 'o/pub', private: false } });
+    await tokenize();
+    seed(env, Array.from({ length: 11 }, (_, i) => qline(repo, 700 + i)));
+    assert.equal((await hmp(['sync'], { env })).status, 0);
+    const batches = received.splice(0);
+    assert.deepEqual(batches.map(b => b.events.length), [10, 1]);
+    assert.equal(lines(path.join(env.HMP_HOME, 'held.jsonl')).length, 0);
+  });
+
+  test('private repo is ignored without upload', async () => {
+    received.splice(0);
     const env = tmpenv();
     const repo = mkRepo(env, 'git@github.com:o/priv.git');
-    repoResponses.set('o/priv', { status: 200, body: { id: 22, full_name: 'o/priv', private: true } });
+    repoResponses.set('o/priv', { status: 404, body: {} });
     await tokenize();
     seed(env, [qline(repo, 1)]);
     assert.equal((await hmp(['sync'], { env })).status, 0);
     assert.equal(received.length, 0);
-    const local = lines(path.join(env.HMP_HOME, 'local.jsonl'));
-    assert.equal(local.length, 1);
-    assert.equal(local[0].project, 'github:22');
-
-    const pub = await hmp(['publish'], { env, cwd: repo });
-    assert.equal(pub.status, 0, pub.stderr + pub.stdout);
-    const events = received.splice(0).flatMap(b => b.events);
-    assert.equal(events.length, 1);
-    assert.equal(events[0].project, 'github:22');
-    const state = JSON.parse(fs.readFileSync(path.join(env.HMP_HOME, 'state.json'), 'utf8'));
-    assert.ok(state.published.includes('github:22'));
-    assert.equal(lines(path.join(env.HMP_HOME, 'local.jsonl')).length, 0);
+    assert.equal(lines(path.join(env.HMP_HOME, 'held.jsonl')).length, 0);
+    const r = await hmp(['status'], { env, cwd: repo });
+    assert.ok(r.stdout.includes('not a public GitHub repository'), r.stdout);
   });
 
   test('offline holds, next sync sends; 401 keeps + authError; 400 drops', async () => {
@@ -321,27 +327,6 @@ describe('sync', () => {
     assert.equal(lines(path.join(env.HMP_HOME, 'held.jsonl')).length, 0);
   });
 
-  test('publish waits for a held sync lock, then uploads', async () => {
-    received.splice(0);
-    const env = tmpenv();
-    const repo = mkRepo(env, 'git@github.com:o/priv.git');
-    repoResponses.set('o/priv', { status: 200, body: { id: 22, full_name: 'o/priv', private: true } });
-    await tokenize();
-    seed(env, [qline(repo, 7)]);
-    await hmp(['sync'], { env });
-    assert.equal(lines(path.join(env.HMP_HOME, 'local.jsonl')).length, 1);
-
-    fs.mkdirSync(path.join(env.HMP_HOME, 'sync.lock')); // simulate a live background sync
-    const pub = hmp(['publish'], { env, cwd: repo });
-    await new Promise(r => setTimeout(r, 1000));
-    fs.rmSync(path.join(env.HMP_HOME, 'sync.lock'), { recursive: true, force: true });
-    const r = await pub;
-    assert.equal(r.status, 0, r.stderr + r.stdout);
-    assert.equal(received.splice(0).flatMap(b => b.events).length, 1);
-    const state = JSON.parse(fs.readFileSync(path.join(env.HMP_HOME, 'state.json'), 'utf8'));
-    assert.ok(state.published.includes('github:22'));
-  });
-
   test('repo without origin is held, then sent after origin appears', async () => {
     const env = tmpenv();
     const repo = mkRepo(env, null);
@@ -369,14 +354,12 @@ describe('parseRemote', () => {
     assert.deepEqual(parseRemote('git@git.example.com:o/r.git'), { host: 'git.example.com', path: 'o/r' });
   });
 
-  test('unknown host gets a stable p_ id', async () => {
+  test('non-GitHub host is unsupported', async () => {
     const { resolveProject } = await import('../src/project.mjs');
     const repo = mkRepo(null, 'git@git.example.com:o/r.git');
     const a = await resolveProject(repo);
-    const b = await resolveProject(repo);
-    assert.match(a.project, /^p_[a-z0-9]{24}$/);
-    assert.equal(a.project, b.project);
-    assert.equal(a.unverified, true);
+    assert.equal(a.unsupported, true);
+    assert.equal(a.name, 'o/r');
   });
 });
 
@@ -393,11 +376,56 @@ describe('login', () => {
     assert.equal(r.status, 0, r.stderr + r.stdout);
     assert.ok(r.stdout.includes('ABCD-1234'));
     const { getToken } = await import('../src/auth.mjs');
-    assert.equal(await getToken('github'), 'TOK-123');
+    assert.equal(await getToken(), 'TOK-123');
     assert.equal(polls.length, 3);
+    assert.equal(deviceStarts.at(-1).includes('scope='), false);
     // persisted HMP_SERVER to config.json
     assert.equal(JSON.parse(fs.readFileSync(path.join(env.HMP_HOME, 'config.json'), 'utf8')).server,
       `http://127.0.0.1:${port}`);
+  });
+
+  test('login retries waiting prompts', async () => {
+    const env = tmpenv();
+    const repo = mkRepo(env);
+    repoResponses.set('o/pub', { status: 200, body: { id: 11, full_name: 'o/pub', private: false } });
+    fs.mkdirSync(env.HMP_HOME, { recursive: true });
+    fs.appendFileSync(path.join(env.HMP_HOME, 'queue.jsonl'), JSON.stringify({
+      agent: 'codex', turn_id: 'a'.repeat(64), ts: new Date().toISOString(), cwd: repo,
+    }) + '\n');
+    received.splice(0);
+    deviceScript = [{ access_token: 'TOK-retry' }];
+    const r = await hmp(['login'], { env: { ...env, HMP_GITHUB_CLIENT_ID: 'cid' }, cwd: repo });
+    assert.equal(r.status, 0, r.stderr + r.stdout);
+    assert.equal(received.splice(0).flatMap(b => b.events).length, 1);
+  });
+
+  test('expiring token refreshes without client secret before sync', async () => {
+    const env = tmpenv();
+    const repo = mkRepo(env);
+    repoResponses.set('o/pub', { status: 200, body: { id: 11, full_name: 'o/pub', private: false } });
+    const { setToken } = await import('../src/auth.mjs');
+    setToken(JSON.stringify({
+      access_token: 'TOK-OLD', refresh_token: 'RT-1', expires_at: Date.now() - 1000,
+    }));
+    fs.mkdirSync(env.HMP_HOME, { recursive: true });
+    fs.appendFileSync(path.join(env.HMP_HOME, 'queue.jsonl'), JSON.stringify({
+      agent: 'codex', turn_id: 'c'.repeat(64), ts: new Date().toISOString(), cwd: repo,
+    }) + '\n');
+    received.splice(0);
+    deviceScript = [{ access_token: 'TOK-NEW', refresh_token: 'RT-2', expires_in: 3600 }];
+
+    const r = await hmp(['sync'], { env });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(received.splice(0).flatMap(b => b.events).length, 1);
+    const refresh = polls.at(-1);
+    assert.ok(refresh.includes('grant_type=refresh_token'));
+    assert.ok(refresh.includes('refresh_token=RT-1'));
+    assert.ok(!refresh.includes('client_secret'));
+
+    const { getTokenRaw } = await import('../src/auth.mjs');
+    const saved = JSON.parse(getTokenRaw());
+    assert.equal(saved.access_token, 'TOK-NEW');
+    assert.equal(saved.refresh_token, 'RT-2');
   });
 
   test('expired_token exits 1', async () => {
@@ -408,9 +436,27 @@ describe('login', () => {
   });
 
   test('no client id exits 1 with a message', async () => {
-    const r = await hmp(['login', 'github'], { env: tmpenv() });
+    const r = await hmp(['login', 'github'], { env: tmpenv({ HMP_GH_BIN: '/missing/gh' }) });
     assert.equal(r.status, 1);
-    assert.ok(r.stdout.includes("isn't configured"));
+    assert.ok(r.stdout.includes('not configured'));
+  });
+
+  test('GitHub CLI token fallback requires explicit opt-in', async () => {
+    if (process.platform === 'win32') return;
+    const env = tmpenv();
+    const gh = path.join(env.HMP_HOME, 'fake-gh');
+    fs.mkdirSync(env.HMP_HOME, { recursive: true });
+    fs.writeFileSync(gh, '#!/bin/sh\necho tok-from-gh\n', { mode: 0o755 });
+
+    const blocked = await hmp(['login'], { env: { ...env, HMP_GH_BIN: gh } });
+    assert.equal(blocked.status, 1);
+    assert.ok(blocked.stdout.includes('HMP_ALLOW_GH_CLI_TOKEN=1'));
+
+    const allowed = await hmp(['login'], {
+      env: { ...env, HMP_GH_BIN: gh, HMP_ALLOW_GH_CLI_TOKEN: '1' },
+    });
+    assert.equal(allowed.status, 0, allowed.stderr + allowed.stdout);
+    assert.ok(allowed.stdout.includes('Signed in as tester'));
   });
 });
 
@@ -420,14 +466,39 @@ describe('keychain', () => {
     if (process.platform !== 'darwin') return;
     const { setToken, getTokenRaw, deleteToken } = await import('../src/auth.mjs');
     const secret = JSON.stringify({ access_token: 'kt-' + crypto.randomUUID() });
-    setToken('github', secret);
-    assert.equal(getTokenRaw('github'), secret);
-    deleteToken('github');
-    assert.equal(getTokenRaw('github'), null);
+    setToken(secret);
+    assert.equal(getTokenRaw(), secret);
+    deleteToken();
+    assert.equal(getTokenRaw(), null);
     // code path: the write goes through `security -i` on stdin, never argv
     const src = fs.readFileSync(fileURLToPath(new URL('../src/auth.mjs', import.meta.url)), 'utf8');
     assert.ok(src.includes("['-i']"));
     assert.ok(!/spawnSync\([^)]*\$\{?secret/.test(src));
+  });
+});
+
+// ---- version & logout -------------------------------------------------------
+describe('version & logout', () => {
+  test('prints the package version', async () => {
+    const r = await hmp(['--version'], { env: tmpenv() });
+    assert.equal(r.status, 0);
+    const pkg = JSON.parse(fs.readFileSync(fileURLToPath(new URL('../package.json', import.meta.url)), 'utf8'));
+    assert.equal(r.stdout.trim(), pkg.version);
+  });
+
+  test('prints help without an error', async () => {
+    const r = await hmp(['--help'], { env: tmpenv() });
+    assert.equal(r.status, 0);
+    assert.ok(r.stdout.includes('Usage: hmp'));
+  });
+
+  test('logout removes the stored token', async () => {
+    await tokenize('tok-logout');
+    const r = await hmp(['logout'], { env: tmpenv() });
+    assert.equal(r.status, 0);
+    assert.ok(r.stdout.includes('Signed out'));
+    const { getTokenRaw } = await import('../src/auth.mjs');
+    assert.equal(getTokenRaw(), null);
   });
 });
 
@@ -464,57 +535,35 @@ describe('status & ignore', () => {
     const r = await hmp(['status'], { env, cwd: repo });
     assert.equal(r.status, 0);
     assert.ok(r.stdout.includes('o/pub (github:11, public)'), r.stdout);
-    assert.ok(r.stdout.includes('sent: 1'), r.stdout);
-    assert.ok(r.stdout.includes('waiting: 0'), r.stdout);
-    assert.ok(r.stdout.includes('local only: 0'), r.stdout);
+    assert.ok(r.stdout.includes('counted from this machine: 1'), r.stdout);
+    assert.ok(r.stdout.includes('waiting to upload: 0'), r.stdout);
+    assert.ok(r.stdout.includes(`live count: http://127.0.0.1:${port}/github/o/pub`), r.stdout);
     assert.ok(r.stdout.includes('[![prompts]'), r.stdout);
   });
 
-  test('private repo: local only, Private line, no badge', async () => {
+  test('private repo: unsupported message and no badge', async () => {
     received.splice(0);
     const env = tmpenv();
     const repo = privRepo(env);
+    repoResponses.set('o/priv', { status: 404, body: {} });
     await tokenize();
     seed(env, [qline(repo, 12)]);
     await hmp(['sync'], { env, cwd: repo });
     const r = await hmp(['status'], { env, cwd: repo });
-    assert.ok(r.stdout.includes('github:22, private'), r.stdout);
-    assert.ok(r.stdout.includes('local only: 1'), r.stdout);
-    assert.ok(r.stdout.includes('Private: stays on this machine until you run hmp publish.'), r.stdout);
+    assert.ok(r.stdout.includes('o/priv is not a public GitHub repository'), r.stdout);
     assert.ok(!r.stdout.includes('[![prompts]'), r.stdout);
   });
 
-  test('devin duplicates split across syncs count once', async () => {
+  test('ignore drops queued events, sync sends nothing, status shows Ignored', async () => {
     received.splice(0);
     const env = tmpenv();
-    const repo = privRepo(env);
-    await tokenize();
-    const dup = qline(repo, 13);
-    dup.agent = 'devin';
-    seed(env, [dup]);
-    await hmp(['sync'], { env, cwd: repo });
-    seed(env, [dup]);
-    await hmp(['sync'], { env, cwd: repo });
-    const local = lines(path.join(env.HMP_HOME, 'local.jsonl'));
-    assert.equal(local.length, 2); // both landed, same turn_id
-    const r = await hmp(['status'], { env, cwd: repo });
-    assert.ok(r.stdout.includes('local only: 1'), r.stdout);
-  });
-
-  test('ignore drops local events, sync sends nothing, status shows Ignored', async () => {
-    received.splice(0);
-    const env = tmpenv();
-    const repo = privRepo(env);
+    const repo = pubRepo(env);
     await tokenize();
     seed(env, [qline(repo, 14)]);
-    await hmp(['sync'], { env, cwd: repo });
-    assert.equal(lines(path.join(env.HMP_HOME, 'local.jsonl')).length, 1);
-    seed(env, [qline(repo, 15)]);
 
     const ig = await hmp(['ignore'], { env, cwd: repo });
     assert.equal(ig.status, 0);
-    assert.ok(ig.stdout.includes("Ignoring o/priv. Prompts here won't be counted."), ig.stdout);
-    assert.equal(lines(path.join(env.HMP_HOME, 'local.jsonl')).length, 0);
+    assert.ok(ig.stdout.includes("Ignoring o/pub. Prompts here won't be counted."), ig.stdout);
 
     await hmp(['sync'], { env, cwd: repo });
     assert.equal(received.splice(0).length, 0);
@@ -528,5 +577,23 @@ describe('status & ignore', () => {
     const r = await hmp(['status'], { env, cwd: os.tmpdir() });
     assert.equal(r.status, 0);
     assert.ok(r.stdout.includes('Could not resolve'), r.stdout);
+  });
+
+  test('bare install explains when sign-in did not finish', async () => {
+    const repo = pubRepo(tmpenv());
+    const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'hmp-home-'));
+    const env = tmpenv({
+      HOME: fakeHome,
+      USERPROFILE: fakeHome,
+      HMP_GITHUB_CLIENT_ID: '',
+      HMP_GH_BIN: path.join(fakeHome, 'missing-gh'),
+      HMP_NO_SYNC: '1',
+    });
+    const r = await hmp([], { env, cwd: repo });
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(r.stdout.includes('GitHub sign-in did not finish'), r.stdout);
+    assert.ok(r.stdout.includes('Run hmp login'), r.stdout);
+    assert.ok(r.stdout.includes(`live count: http://127.0.0.1:${port}/github/o/pub`), r.stdout);
+    assert.ok(!r.stdout.includes('Done. Use your coding agent as usual'), r.stdout);
   });
 });

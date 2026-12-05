@@ -85,7 +85,7 @@ const SOURCES = [
 
 export async function backfill() {
   ensureHome();
-  const state = readJson('state.json', { published: [], ignored: [] });
+  const state = readJson('state.json', { ignored: [] });
   const cutoff = state.installedAt ?? new Date().toISOString();
   const done = state.backfilled ?? {};
   const counts = {};
@@ -96,7 +96,7 @@ export async function backfill() {
     const sink = e => { buf += JSON.stringify(e) + '\n'; n++; };
     await fn(cutoff, sink);
     if (buf) fs.appendFileSync(file('queue.jsonl'), buf);
-    const s = readJson('state.json', { published: [], ignored: [] });
+    const s = readJson('state.json', { ignored: [] });
     (s.backfilled ??= {})[agent] = new Date().toISOString();
     writeJson('state.json', s);
     counts[agent] = n;

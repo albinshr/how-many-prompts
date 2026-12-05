@@ -6,12 +6,15 @@ import { HOME, file, ensureHome, readJson, writeJson } from './paths.mjs';
 
 const REAL_HOME = os.homedir();
 const PKG = fileURLToPath(new URL('..', import.meta.url));
-const hookPath = () => path.join(HOME, 'bin', 'hmp-hook');
-const MARKER = '/.how-many-prompts/bin/hmp-hook';
+const hookName = process.platform === 'win32' ? 'hmp-hook.cmd' : 'hmp-hook';
+const hookPath = () => path.join(HOME, 'bin', hookName);
+const normCmd = s => String(s).replace(/[\\/]/g, '/').toLowerCase();
 const isOurs = cmd => typeof cmd === 'string' &&
-  (cmd.includes(MARKER) || cmd.includes(hookPath()));
+  (normCmd(cmd).includes('/.how-many-prompts/bin/hmp-hook') || normCmd(cmd).includes(normCmd(hookPath())));
 
-const hookCmd = agent => `'${hookPath()}' --agent ${agent}`;
+const hookCmd = agent => process.platform === 'win32'
+  ? `"${hookPath()}" --agent ${agent}`
+  : `${sh(hookPath())} --agent ${agent}`;
 
 // grouped: hooks.<event>[] of {matcher?, hooks:[cmdObj]}
 // flat:    hooks.<event>[] of {command}
@@ -32,25 +35,46 @@ const TARGETS = [
 
 const sh = s => `'${String(s).replace(/'/g, `'\\''`)}'`;
 
+const stagedMarker = () => path.join(file('cli'), '.hmp-staged');
+const stagedCliIsOurs = () => fs.existsSync(stagedMarker());
+
 function stageCli() {
   const self = p => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
   if (self(PKG) !== self(file('cli'))) {
+    if (fs.existsSync(file('cli')) && !stagedCliIsOurs()) {
+      throw new Error(`refusing to replace ${file('cli')}; use a dedicated HMP_HOME directory`);
+    }
     fs.rmSync(file('cli'), { recursive: true, force: true });
     fs.mkdirSync(file('cli'), { recursive: true });
     for (const item of ['bin', 'src', 'package.json']) {
       fs.cpSync(path.join(PKG, item), path.join(file('cli'), item), { recursive: true });
     }
+    fs.writeFileSync(stagedMarker(), 'staged by how-many-prompts\n');
   }
   fs.mkdirSync(file('bin'), { recursive: true });
-  fs.writeFileSync(hookPath(),
-    `#!/bin/sh\nexport HMP_HOME=${sh(HOME)}\nN=${sh(process.execPath)}\n` +
-    `[ -x "$N" ] || N=$(command -v node 2>/dev/null) || exit 0\n` +
-    `"$N" ${sh(path.join(HOME, 'cli', 'bin', 'hmp.mjs'))} track "$@" 2>/dev/null\nexit 0\n`,
-    { mode: 0o755 });
+  const cliBin = path.join(HOME, 'cli', 'bin', 'hmp.mjs');
+  const win = process.platform === 'win32';
+  const lines = win ? [
+    '@echo off',
+    `set "HMP_HOME=${HOME}"`,
+    `set "HMP_NODE=${process.execPath}"`,
+    'if not exist "%HMP_NODE%" set "HMP_NODE=node"',
+    `"%HMP_NODE%" "${cliBin}" track %* 2>nul`,
+    'exit /b 0',
+  ] : [
+    '#!/bin/sh',
+    `export HMP_HOME=${sh(HOME)}`,
+    `N=${sh(process.execPath)}`,
+    `[ -x "$N" ] || N=$(command -v node 2>/dev/null) || exit 0`,
+    `"$N" ${sh(cliBin)} track "$@" 2>/dev/null`,
+    'exit 0',
+  ];
+  const wrapper = lines.join(win ? '\r\n' : '\n') + (win ? '\r\n' : '\n');
+  fs.writeFileSync(hookPath(), wrapper, { mode: 0o755 });
 }
 
 const indentOf = raw => raw?.match(/\n([ \t]+)\S/)?.[1] ?? '  ';
-const hasOurs = (e, flat) => flat ? isOurs(e.command) : e.hooks?.some(h => isOurs(h.command));
+const hasOurs = (e, flat) => flat ? isOurs(e?.command) : e?.hooks?.some(h => isOurs(h.command));
 
 function targetFile(t) {
   return path.join(REAL_HOME, t.dir, t.file);
@@ -79,7 +103,7 @@ export function installHooks() {
     writeJson('config.json', { ...readJson('config.json', {}), server: process.env.HMP_SERVER });
   }
   stageCli();
-  const state = readJson('state.json', { published: [], ignored: [] });
+  const state = readJson('state.json', { ignored: [] });
   if (!state.installedAt) {
     state.installedAt = new Date().toISOString();
     writeJson('state.json', state);
@@ -103,6 +127,15 @@ export function installHooks() {
       }
     } else {
       data = t.newFile ? { ...t.newFile } : {};
+    }
+
+    const badShape = !data || typeof data !== 'object' || Array.isArray(data)
+      || (data.hooks != null && (typeof data.hooks !== 'object' || Array.isArray(data.hooks)))
+      || (data.hooks?.[t.event] != null && !Array.isArray(data.hooks[t.event]));
+    if (badShape) {
+      console.log(`Skipped ${t.agent}: ${p} has an unexpected hook shape; add the hook by hand:`);
+      console.log(JSON.stringify(t.entry(cmd), null, 2));
+      continue;
     }
 
     const hooks = (data.hooks ??= {});
@@ -212,8 +245,9 @@ export function uninstallHooks() {
     }
     fs.rmSync(bp, { force: true });
   }
-  fs.rmSync(file('bin'), { recursive: true, force: true });
-  fs.rmSync(file('cli'), { recursive: true, force: true });
-  fs.rmSync(backupsDir, { recursive: true, force: true });
+  fs.rmSync(hookPath(), { force: true });
+  try { fs.rmdirSync(path.dirname(hookPath())); } catch {}
+  if (stagedCliIsOurs()) fs.rmSync(file('cli'), { recursive: true, force: true });
+  try { fs.rmdirSync(backupsDir); } catch {}
   console.log('Your prompt data is still in ~/.how-many-prompts.');
 }

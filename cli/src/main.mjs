@@ -1,17 +1,17 @@
 import fs from 'node:fs';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { track } from './track.mjs';
 import { runSync } from './sync.mjs';
 import { resolveProject } from './project.mjs';
-import { getToken, setToken } from './auth.mjs';
+import { getToken, setToken, deleteToken } from './auth.mjs';
 import { installHooks, uninstallHooks } from './install.mjs';
 import { backfill } from './backfill.mjs';
 import { HOME, file, ensureHome, serverUrl, readJson, writeJson,
-  GITHUB_API, GITHUB_WEB, GITLAB, GITHUB_CLIENT_ID, GITLAB_CLIENT_ID,
-  DEVICE_POLL_MS,
+  GITHUB_API, GITHUB_WEB, GITHUB_CLIENT_ID, DEVICE_POLL_MS,
 } from './paths.mjs';
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+const PKG = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 
 async function postForm(url, params) {
   const res = await fetch(url, {
@@ -22,16 +22,25 @@ async function postForm(url, params) {
   return res.json();
 }
 
+function ghCliToken() {
+  const r = spawnSync(process.env.HMP_GH_BIN ?? 'gh', ['auth', 'token'], { encoding: 'utf8' });
+  return r.status === 0 && r.stdout.trim() ? r.stdout.trim() : null;
+}
+
 function openBrowser(url) {
+  if (process.platform === 'win32') {
+    try { spawn('cmd.exe', ['/c', 'start', '', url], { stdio: 'ignore' }).unref(); } catch {}
+    return;
+  }
   const cmd = process.platform === 'darwin' ? 'open'
     : process.platform === 'linux' ? 'xdg-open' : null;
   if (cmd) try { spawn(cmd, [url], { stdio: 'ignore' }).unref(); } catch {}
 }
 
-async function deviceLogin(host, startUrl, pollUrl, clientId, extra = {}) {
-  const start = await postForm(startUrl, { client_id: clientId, ...extra });
+async function deviceLogin() {
+  const start = await postForm(`${GITHUB_WEB}/login/device/code`, { client_id: GITHUB_CLIENT_ID });
   if (!start.device_code) {
-    throw new Error(`Could not start ${host} sign-in: ${start.error ?? 'no device code'}`);
+    throw new Error(`Could not start GitHub sign-in: ${start.error ?? 'no device code'}`);
   }
   console.log(`Open ${start.verification_uri} and enter ${start.user_code}`);
   openBrowser(start.verification_uri);
@@ -39,8 +48,8 @@ async function deviceLogin(host, startUrl, pollUrl, clientId, extra = {}) {
   const deadline = Date.now() + (start.expires_in ?? 900) * 1000;
   while (Date.now() < deadline) {
     await sleep(interval);
-    const t = await postForm(pollUrl, {
-      client_id: clientId,
+    const t = await postForm(`${GITHUB_WEB}/login/oauth/access_token`, {
+      client_id: GITHUB_CLIENT_ID,
       device_code: start.device_code,
       grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
     });
@@ -48,7 +57,7 @@ async function deviceLogin(host, startUrl, pollUrl, clientId, extra = {}) {
       const saved = { access_token: t.access_token };
       if (t.refresh_token) saved.refresh_token = t.refresh_token;
       if (t.expires_in) saved.expires_at = Date.now() + t.expires_in * 1000;
-      setToken(host, JSON.stringify(saved));
+      setToken(JSON.stringify(saved));
       return;
     }
     if (t.error === 'authorization_pending') continue;
@@ -60,30 +69,30 @@ async function deviceLogin(host, startUrl, pollUrl, clientId, extra = {}) {
   throw new Error('Sign-in expired. Run hmp login again.');
 }
 
-async function login(host = 'github', { soft = false } = {}) {
+async function login({ soft = false } = {}) {
   try {
     ensureHome();
     if (process.env.HMP_SERVER) {
       writeJson('config.json', { ...readJson('config.json', {}), server: process.env.HMP_SERVER });
     }
-    if (host === 'github') {
-      if (!GITHUB_CLIENT_ID) throw new Error("GitHub sign-in isn't configured in this build yet.");
-      await deviceLogin('github', `${GITHUB_WEB}/login/device/code`,
-        `${GITHUB_WEB}/login/oauth/access_token`, GITHUB_CLIENT_ID);
-      const token = await getToken('github');
-      const res = await fetch(`${GITHUB_API}/user`, {
-        headers: { Authorization: `Bearer ${token}`, 'User-Agent': 'how-many-prompts' },
-      });
-      const me = res.ok ? await res.json() : {};
-      console.log(`Signed in as ${me.login ?? '?'}`);
-    } else if (host === 'gitlab') {
-      if (!GITLAB_CLIENT_ID) throw new Error("GitLab sign-in isn't configured in this build yet.");
-      await deviceLogin('gitlab', `${GITLAB}/oauth/authorize_device`,
-        `${GITLAB}/oauth/token`, GITLAB_CLIENT_ID, { scope: 'read_api' });
-      console.log('Signed in.');
+    if (!GITHUB_CLIENT_ID) {
+      if (process.env.HMP_ALLOW_GH_CLI_TOKEN !== '1') {
+        throw new Error('GitHub sign-in is not configured in this build. For local development only, set HMP_ALLOW_GH_CLI_TOKEN=1 to use the GitHub CLI token.');
+      }
+      const token = ghCliToken();
+      if (!token) throw new Error('GitHub CLI was not found or is not signed in.');
+      setToken(JSON.stringify({ access_token: token }));
     } else {
-      throw new Error(`Unknown host: ${host}`);
+      await deviceLogin();
     }
+    const token = await getToken();
+    const res = await fetch(`${GITHUB_API}/user`, {
+      headers: { Authorization: `Bearer ${token}`, 'User-Agent': 'how-many-prompts' },
+    });
+    if (!res.ok) throw new Error(`GitHub sign-in verification failed (${res.status}).`);
+    const me = await res.json();
+    if (!me.id) throw new Error('GitHub sign-in verification failed.');
+    console.log(`Signed in as ${me.login ?? '?'}`);
     return true;
   } catch (e) {
     console.log(e.message);
@@ -92,46 +101,15 @@ async function login(host = 'github', { soft = false } = {}) {
   }
 }
 
-async function publish() {
-  const proj = await resolveProject(process.cwd());
-  if (proj.hold || !proj.project) {
-    console.log('Could not resolve this repo to a project. Is it a git repo with an origin?');
-    process.exit(1);
-  }
-  const host = proj.project.startsWith('gitlab:') ? 'gitlab' : 'github';
-  if (!(await getToken(host))) {
-    console.log(`Run \`hmp login ${host}\` first.`);
-    process.exit(1);
-  }
-  ensureHome();
-  const state = readJson('state.json', { published: [], ignored: [] });
-  if (!state.published.includes(proj.project)) state.published.push(proj.project);
-  writeJson('state.json', state);
-
-  const rest = [];
-  let moved = 0;
-  try {
-    for (const line of fs.readFileSync(file('local.jsonl'), 'utf8').split('\n')) {
-      if (!line) continue;
-      const e = JSON.parse(line);
-      if (e.project === proj.project) {
-        fs.appendFileSync(file('queue.jsonl'), line + '\n');
-        moved++;
-      } else {
-        rest.push(line);
-      }
-    }
-  } catch {}
-  fs.writeFileSync(file('local.jsonl'), rest.length ? rest.join('\n') + '\n' : '');
-
-  await runSync({ wait: true });
-  console.log(`Published ${proj.name ?? proj.project}: ${moved} ${moved === 1 ? 'prompt' : 'prompts'} queued for upload.`);
+function badgeUrl(proj, server) {
+  return `${server}/github/${proj.name}`;
 }
 
-function badgeUrl(proj, server) {
-  return proj.project.startsWith('p_')
-    ? `${server}/p/${proj.project}`
-    : `${server}/${proj.project.split(':')[0]}/${proj.name}`;
+function printLinks(proj, indent = '') {
+  const url = badgeUrl(proj, serverUrl());
+  console.log(`${indent}live count: ${url}`);
+  console.log(`${indent}README badge:`);
+  console.log(`${indent}[![prompts](${url}.svg)](${url})`);
 }
 
 const readEvents = f => {
@@ -144,14 +122,22 @@ const readEvents = f => {
   }
 };
 
+function unsupportedMessage(proj) {
+  return `${proj.name ?? 'This repo'} is not a public GitHub repository. Prompts here are not counted.`;
+}
+
 async function status() {
   const proj = await resolveProject(process.cwd());
+  if (proj.unsupported) {
+    console.log(unsupportedMessage(proj));
+    process.exit(0);
+  }
   if (proj.hold || !proj.project) {
-    console.log('Could not resolve this repo to a project. Is it a git repo with an origin?');
+    console.log('Could not resolve this repo to a public GitHub project. Is it a git repo with a public GitHub origin?');
     process.exit(0);
   }
   ensureHome();
-  const state = readJson('state.json', { published: [], ignored: [] });
+  const state = readJson('state.json', { ignored: [] });
 
   const waitingIds = new Set();
   const files = ['queue.jsonl', 'held.jsonl',
@@ -170,44 +156,37 @@ async function status() {
     const p2 = await resolveProject(cwd);
     if (!p2.hold && p2.project === proj.project) for (const id of ids) waitingIds.add(id);
   }
-  const localIds = new Set();
-  for (const e of readEvents('local.jsonl')) {
-    if (e.project === proj.project) localIds.add(e.turn_id);
-  }
 
-  const vis = proj.unverified ? 'unverified' : proj.private ? 'private' : 'public';
-  console.log(`${proj.name ?? proj.project} (${proj.project}, ${vis})`);
-  console.log(`  sent: ${state.sent?.[proj.project] ?? 0}   waiting: ${waitingIds.size}   local only: ${localIds.size}`);
+  console.log(`${proj.name} (${proj.project}, public)`);
+  console.log(`  counted from this machine: ${state.sent?.[proj.project] ?? 0}   waiting to upload: ${waitingIds.size}`);
   if (state.authError) console.log('Sign-in expired. Run hmp login.');
-  else if (!(await getToken('github')) && !(await getToken('gitlab'))) {
-    console.log('Not signed in. Run hmp login.');
-  }
+  else if (!(await getToken())) console.log('Not signed in. Run hmp login.');
   const ignored = state.ignored.includes(proj.project);
-  const unpublished = proj.private && !state.published.includes(proj.project);
-  if (unpublished) console.log('Private: stays on this machine until you run hmp publish.');
   if (ignored) console.log("Ignored: prompts here aren't counted.");
-  if (!ignored && !unpublished) {
-    const url = badgeUrl(proj, serverUrl());
-    console.log(`  [![prompts](${url}.svg)](${url})`);
-  }
+  if (!ignored) printLinks(proj, '  ');
 }
 
 async function ignore() {
   const proj = await resolveProject(process.cwd());
+  if (proj.unsupported) {
+    console.log(unsupportedMessage(proj));
+    process.exit(0);
+  }
   if (proj.hold || !proj.project) {
-    console.log('Could not resolve this repo to a project. Is it a git repo with an origin?');
+    console.log('Could not resolve this repo to a public GitHub project. Is it a git repo with a public GitHub origin?');
     process.exit(1);
   }
   ensureHome();
-  const state = readJson('state.json', { published: [], ignored: [] });
+  const state = readJson('state.json', { ignored: [] });
   if (!state.ignored.includes(proj.project)) {
     state.ignored.push(proj.project);
     writeJson('state.json', state);
   }
-  const rest = readEvents('local.jsonl').filter(e => e.project !== proj.project);
-  fs.writeFileSync(file('local.jsonl'),
-    rest.length ? rest.map(e => JSON.stringify(e)).join('\n') + '\n' : '');
-  console.log(`Ignoring ${proj.name ?? proj.project}. Prompts here won't be counted.`);
+  console.log(`Ignoring ${proj.name}. Prompts here won't be counted.`);
+}
+
+async function loginCommand() {
+  if (await login()) await runSync({ wait: true });
 }
 
 async function main() {
@@ -220,11 +199,23 @@ async function main() {
     case 'backfill':
       return backfill();
     case 'login':
-      return login(args[0]);
+      return loginCommand();
+    case 'logout':
+      deleteToken();
+      console.log('Signed out. The GitHub token stored by hmp was removed.');
+      return;
+    case 'version':
+    case '--version':
+    case '-v':
+      console.log(PKG.version);
+      return;
+    case 'help':
+    case '--help':
+    case '-h':
+      console.log('Usage: hmp [login|logout|status|ignore|uninstall|version|help]');
+      return;
     case 'status':
       return status();
-    case 'publish':
-      return publish();
     case 'ignore':
       return ignore();
     case 'uninstall':
@@ -232,7 +223,7 @@ async function main() {
     case undefined:
       break;
     default:
-      console.log('Usage: hmp [login|status|publish|ignore|uninstall]');
+      console.log('Usage: hmp [login|logout|status|ignore|uninstall|version|help]');
       process.exit(1);
   }
   // bare `hmp`: install hooks, backfill history, sign in, print the badge
@@ -241,15 +232,22 @@ async function main() {
   for (const [agent, label] of [['claude-code', 'Claude Code'], ['codex', 'Codex']]) {
     if (filled[agent] > 0) console.log(`Backfilled ${filled[agent]} past prompts from ${label}`);
   }
-  if (!(await getToken('github'))) await login('github', { soft: true });
+  let signedIn = Boolean(await getToken());
+  if (!signedIn) signedIn = await login({ soft: true });
   await runSync({ wait: true });
   const proj = await resolveProject(process.cwd());
-  if (proj.hold || !proj.project) process.exit(0);
-  console.log(`[![prompts](${badgeUrl(proj, serverUrl())}.svg)](${badgeUrl(proj, serverUrl())})`);
-  const state = readJson('state.json', { published: [], ignored: [] });
-  if (proj.private && !state.published.includes(proj.project)) {
-    console.log('This repo is private. Prompts stay on this machine until you run hmp publish.');
+  if (proj.unsupported) {
+    console.log(unsupportedMessage(proj));
+    process.exit(0);
   }
+  if (proj.hold || !proj.project) {
+    console.log('Could not resolve this repo to a public GitHub project. Is it a git repo with a public GitHub origin?');
+    process.exit(0);
+  }
+  if (signedIn) console.log('Done. Use your coding agent as usual; counts update in the background.');
+  else console.log('Hooks are installed, but GitHub sign-in did not finish. Run hmp login; prompts stay on this machine until then.');
+  printLinks(proj);
+  console.log('Paste the badge into README.md once. README counts can take a minute to refresh.');
 }
 
 await main();

@@ -1,25 +1,25 @@
 import { env, SELF } from 'cloudflare:test';
 import { describe, it, expect } from 'vitest';
 import { countBadge } from '../../shared/badge.mjs';
+import { pruneStorage } from '../src/index.mjs';
 import notTrackedSvg from '../../design/badge/svg/not-tracked.svg?raw';
 
-// Register an outbound mock: a GET to `host + path` replies `status` + JSON body.
-const mock = (host, path, status, body, times = 1) =>
+// Register an outbound mock: a GET to api.github.com + path replies status + JSON body.
+const mock = (path, status, body, times = 1) =>
   env.DB.prepare('INSERT INTO __mock_rules(key,status,body,expect) VALUES (?,?,?,?)')
-    .bind(`GET ${host}${path}`, status, JSON.stringify(body), times).run();
+    .bind(`GET api.github.com${path}`, status, JSON.stringify(body), times).run();
 
 const tid = n => String(n).padStart(64, '0');
 const ev = (n, project = 'github:123', agent = 'claude-code') => ({
   project, agent, turn_id: tid(n), ts: '2026-12-01T10:00:00Z',
 });
 
-function post(events, { token = 'tok', host = 'github' } = {}) {
+function post(events, { token = 'tok' } = {}) {
   return SELF.fetch('https://x/api/events', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${token}`,
-      'X-HMP-Host': host,
     },
     body: JSON.stringify({ events }),
   });
@@ -31,22 +31,35 @@ const inSeen = t => env.DB.prepare('SELECT 1 FROM seen WHERE turn_id = ?').bind(
 
 describe('badges', () => {
   it('unknown repo renders not-tracked', async () => {
-    await mock('api.github.com', '/repos/ghost/missing', 404, {});
+    await mock('/repos/ghost/missing', 404, {});
     const res = await get('/github/ghost/missing.svg');
     expect(res.status).toBe(200);
     expect(await res.text()).toBe(notTrackedSvg);
   });
 
+  it('cache keys ignore junk query parameters', async () => {
+    await mock('/repos/ghost/cache-test', 404, {});
+    const first = await get('/github/ghost/cache-test.svg');
+    expect(first.status).toBe(200);
+    const second = await get('/github/ghost/cache-test.svg?x=cache-bypass-attempt');
+    expect(second.status).toBe(200);
+    expect(await second.text()).toBe(notTrackedSvg);
+  });
+
   it('badge shows the counted total (case-insensitive name)', async () => {
-    await mock('api.github.com', '/user', 200, { id: 1 });
-    await mock('api.github.com', '/repositories/123', 200, {
-      id: 123, full_name: 'Owner/Repo', permissions: { push: true },
+    await mock('/user', 200, { id: 1 });
+    await mock('/repositories/123', 200, {
+      id: 123, full_name: 'Owner/Repo', private: false, permissions: { push: true },
     });
     const res = await post([ev(1), ev(2), ev(3)], { token: 't-ingest' });
     expect(await res.json()).toEqual({ counted: 3, duplicate: 0, denied: 0, invalid: 0 });
 
     const badge = await get('/github/owner/repo.svg');
     expect(await badge.text()).toBe(countBadge(3));
+
+    const page = await get('/github/owner/repo');
+    expect(page.status).toBe(200);
+    expect(await page.text()).toContain('3 prompts');
   });
 
   it('dedupes re-posted and in-batch turn_ids', async () => {
@@ -57,9 +70,9 @@ describe('badges', () => {
   });
 
   it('denies without push access and does not mark seen', async () => {
-    await mock('api.github.com', '/user', 200, { id: 2 });
-    await mock('api.github.com', '/repositories/124', 200, {
-      id: 124, full_name: 'No/Push', permissions: {},
+    await mock('/user', 200, { id: 2 });
+    await mock('/repositories/124', 200, {
+      id: 124, full_name: 'No/Push', private: false, permissions: {},
     });
     const res = await post([ev(11, 'github:124')], { token: 't-nopush' });
     expect(await res.json()).toEqual({ counted: 0, duplicate: 0, denied: 1, invalid: 0 });
@@ -67,13 +80,29 @@ describe('badges', () => {
     expect((await project('github:124')).total).toBe(0);
   });
 
-  it('rename: badge resolves new name to stored id', async () => {
+  it('denies private repositories and does not store their names', async () => {
+    await mock('/user', 200, { id: 4 });
+    await mock('/repositories/130', 200, {
+      id: 130, full_name: 'Secret/Repo', private: true, permissions: { push: true },
+    });
+    const res = await post([ev(12, 'github:130')], { token: 't-private' });
+    expect(await res.json()).toEqual({ counted: 0, duplicate: 0, denied: 1, invalid: 0 });
+    expect(await inSeen(tid(12))).toBeNull();
+    expect(await project('github:130')).toBeNull();
+  });
+
+  it('rename: badge resolves canonical name to stored id without flip-flopping', async () => {
     await env.DB.prepare(
       'INSERT INTO projects(id,name,name_lc,total,updated_at) VALUES (?,?,?,?,?)',
     ).bind('github:555', 'o/name', 'github:o/name', 42, Date.now()).run();
-    await mock('api.github.com', '/repos/n/name', 200, { id: 555 });
+    await mock('/repos/n/name', 200, { id: 555, full_name: 'N/Name', private: false });
     const res = await get('/github/n/name.svg');
     expect(await res.text()).toBe(countBadge(42));
+    expect((await project('github:555')).name_lc).toBe('github:n/name');
+
+    await mock('/repos/o/name', 200, { id: 555, full_name: 'N/Name', private: false });
+    const old = await get('/github/o/name.svg');
+    expect(await old.text()).toBe(countBadge(42));
     expect((await project('github:555')).name_lc).toBe('github:n/name');
   });
 
@@ -86,26 +115,16 @@ describe('badges', () => {
     const bogus = await get('/github/s/t.svg?style=bogus');
     expect(bogus.headers.get('Content-Type')).toBe('image/svg+xml; charset=utf-8');
     expect(bogus.headers.get('Cache-Control')).toBe('public, max-age=60, s-maxage=60');
+    expect(bogus.headers.get('X-Content-Type-Options')).toBe('nosniff');
+    expect(bogus.headers.get('Content-Security-Policy')).toContain("default-src 'none'");
     expect(await bogus.text()).toBe(countBadge(3000));
-  });
-
-  it('nested GitLab badge path works', async () => {
-    await mock('gitlab.com', '/api/v4/user', 200, { id: 9 });
-    await mock('gitlab.com', '/api/v4/projects/300', 200, {
-      id: 300, path_with_namespace: 'g/sub/proj',
-      permissions: { project_access: { access_level: 30 } },
-    });
-    const res = await post([ev(21, 'gitlab:300'), ev(22, 'gitlab:300')], { token: 'tg', host: 'gitlab' });
-    expect(await res.json()).toEqual({ counted: 2, duplicate: 0, denied: 0, invalid: 0 });
-    const badge = await get('/gitlab/g/sub/proj.svg');
-    expect(await badge.text()).toBe(countBadge(2));
   });
 });
 
 describe('ingest validation', () => {
-  it('rejects extra keys, big batches, bad tokens, host mismatch', async () => {
+  it('rejects extra keys, big batches, bad tokens, bad projects', async () => {
     const extra = { ...ev(31), prompt: 'secret' };
-    await mock('api.github.com', '/user', 200, { id: 3 });
+    await mock('/user', 200, { id: 3 });
     const res = await post([extra], { token: 't-extra' });
     expect(await res.json()).toEqual({ counted: 0, duplicate: 0, denied: 0, invalid: 1 });
     expect(await inSeen(tid(31))).toBeNull();
@@ -113,21 +132,80 @@ describe('ingest validation', () => {
     const many = await post(Array.from({ length: 201 }, (_, i) => ev(1000 + i)));
     expect(many.status).toBe(400);
 
-    await mock('api.github.com', '/user', 401, {});
+    await mock('/user', 401, {});
     const bad = await post([ev(32)], { token: 't-bad' });
     expect(bad.status).toBe(401);
     expect(await bad.json()).toEqual({ error: 'bad_token' });
 
-    const mismatch = await post([ev(33, 'gitlab:9')], { token: 't-extra' });
-    expect(await mismatch.json()).toEqual({ counted: 0, duplicate: 0, denied: 0, invalid: 1 });
+    const wrongHost = await post([ev(33, 'gitlab:9')], { token: 't-extra' });
+    expect(await wrongHost.json()).toEqual({ counted: 0, duplicate: 0, denied: 0, invalid: 1 });
+
+    const leadingZero = await post([ev(36, 'github:000123')], { token: 't-extra' });
+    expect(await leadingZero.json()).toEqual({ counted: 0, duplicate: 0, denied: 0, invalid: 1 });
+  });
+
+  it('rejects non-ISO timestamps and oversized bodies', async () => {
+    await mock('/user', 200, { id: 31 });
+    const badDate = await post([{ ...ev(34), ts: '12/01/2026' }], { token: 't-date' });
+    expect(await badDate.json()).toEqual({ counted: 0, duplicate: 0, denied: 0, invalid: 1 });
+    expect(await inSeen(tid(34))).toBeNull();
+
+    const huge = await SELF.fetch('https://x/api/events', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer t-date' },
+      body: JSON.stringify({ events: [ev(35)], pad: 'x'.repeat(100_000) }),
+    });
+    expect(huge.status).toBe(413);
+    expect(await huge.json()).toEqual({ error: 'body_too_large' });
+    expect(huge.headers.get('X-Content-Type-Options')).toBe('nosniff');
+  });
+});
+
+describe('ingest abuse controls', () => {
+  it('rejects batches spanning more than five projects before host calls', async () => {
+    const events = Array.from({ length: 6 }, (_, i) => ev(200 + i, `github:${2000 + i}`));
+    const res = await post(events, { token: 't-many-projects' });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: 'bad_events' });
+  });
+
+  it('caps accepted events per user per UTC day and keeps rejected events unseen', async () => {
+    const today = new Date().toISOString().slice(0, 10);
+    await env.DB.prepare('INSERT INTO ingest_usage(user,day,n) VALUES (?,?,?)')
+      .bind('github:51', today, 1998).run();
+    await mock('/user', 200, { id: 51 });
+    await mock('/repositories/131', 200, {
+      id: 131, full_name: 'Capped/Repo', private: false, permissions: { push: true },
+    });
+
+    const first = await post([ev(91, 'github:131'), ev(92, 'github:131')], { token: 't-cap' });
+    expect(first.status).toBe(200);
+    expect(await first.json()).toEqual({ counted: 2, duplicate: 0, denied: 0, invalid: 0 });
+    const usage = await env.DB.prepare('SELECT n FROM ingest_usage WHERE user = ? AND day = ?')
+      .bind('github:51', today).first();
+    expect(usage.n).toBe(2000);
+
+    const second = await post([ev(93, 'github:131')], { token: 't-cap' });
+    expect(second.status).toBe(429);
+    const body = await second.json();
+    expect(body.error).toBe('rate_limited');
+    expect(body.retry_after).toBeGreaterThan(0);
+    expect(second.headers.get('Retry-After')).toBe(String(body.retry_after));
+    expect(await inSeen(tid(93))).toBeNull();
+    const after = await env.DB.prepare('SELECT n FROM ingest_usage WHERE user = ? AND day = ?')
+      .bind('github:51', today).first();
+    expect(after.n).toBe(2000);
+
+    const unchecked = await post([ev(94, 'github:999')], { token: 't-cap' });
+    expect(unchecked.status).toBe(429);
   });
 });
 
 describe('caching', () => {
   it('reuses token and access for 24h, refetches after', async () => {
-    await mock('api.github.com', '/user', 200, { id: 5 });
-    await mock('api.github.com', '/repositories/125', 200, {
-      id: 125, full_name: 'Cache/Me', permissions: { push: true },
+    await mock('/user', 200, { id: 5 });
+    await mock('/repositories/125', 200, {
+      id: 125, full_name: 'Cache/Me', private: false, permissions: { push: true },
     });
     await post([ev(41, 'github:125')], { token: 't-cache' });
     // within 24h: no mocks registered — any host call fails this test
@@ -137,46 +215,20 @@ describe('caching', () => {
     const stale = Date.now() - 25 * 3600 * 1000;
     await env.DB.prepare('UPDATE tokens SET checked_at = ?').bind(stale).run();
     await env.DB.prepare('UPDATE access SET checked_at = ?').bind(stale).run();
-    await mock('api.github.com', '/user', 200, { id: 5 });
-    await mock('api.github.com', '/repositories/125', 200, {
-      id: 125, full_name: 'Cache/Me', permissions: { push: true },
+    await mock('/user', 200, { id: 5 });
+    await mock('/repositories/125', 200, {
+      id: 125, full_name: 'Cache/Me', private: false, permissions: { push: true },
     });
     const third = await post([ev(43, 'github:125')], { token: 't-cache' });
     expect((await third.json()).counted).toBe(1);
   });
 });
 
-describe('gitlab access levels', () => {
-  it('access_level 20 is denied', async () => {
-    await mock('gitlab.com', '/api/v4/user', 200, { id: 10 });
-    await mock('gitlab.com', '/api/v4/projects/301', 200, {
-      id: 301, path_with_namespace: 'g/p',
-      permissions: { project_access: { access_level: 20 } },
-    });
-    const res = await post([ev(51, 'gitlab:301')], { token: 'tg-low', host: 'gitlab' });
-    expect((await res.json()).denied).toBe(1);
-  });
-});
-
-describe('p_ projects', () => {
-  it('first user owns it, second is denied', async () => {
-    const p = 'p_aaaaaaaaaaaaaaaa';
-    await mock('api.github.com', '/user', 200, { id: 20 });
-    await mock('api.github.com', '/user', 200, { id: 21 });
-    const first = await post([ev(61, p)], { token: 't-p1' });
-    expect((await first.json()).counted).toBe(1);
-    const second = await post([ev(62, p)], { token: 't-p2' });
-    expect((await second.json()).denied).toBe(1);
-    const badge = await get(`/p/${p}.svg`);
-    expect(await badge.text()).toBe(countBadge(1));
-  });
-});
-
 describe('concurrency', () => {
   it('parallel posts count unique turn_ids once', async () => {
-    await mock('api.github.com', '/user', 200, { id: 30 });
-    await mock('api.github.com', '/repositories/126', 200, {
-      id: 126, full_name: 'Race/Repo', permissions: { push: true },
+    await mock('/user', 200, { id: 30 });
+    await mock('/repositories/126', 200, {
+      id: 126, full_name: 'Race/Repo', private: false, permissions: { push: true },
     });
     // 5 batches of [shared1, shared2, unique] -> 7 unique turn_ids
     const posts = await Promise.all([0, 1, 2, 3, 4].map(i =>
@@ -193,8 +245,8 @@ describe('concurrency', () => {
 
 describe('host errors', () => {
   it('500 on access check -> 503, nothing counted or cached', async () => {
-    await mock('api.github.com', '/user', 200, { id: 40 });
-    await mock('api.github.com', '/repositories/127', 500, {});
+    await mock('/user', 200, { id: 40 });
+    await mock('/repositories/127', 500, {});
     const res = await post([ev(81, 'github:127')], { token: 't-err' });
     expect(res.status).toBe(503);
     expect(await res.json()).toEqual({ error: 'host_unavailable' });
@@ -202,5 +254,36 @@ describe('host errors', () => {
     const access = await env.DB.prepare(
       'SELECT 1 FROM access WHERE project = ?',).bind('github:127').first();
     expect(access).toBeNull();
+  });
+});
+
+describe('storage retention', () => {
+  it('prunes stale dedupe, auth cache, and rate-limit rows only', async () => {
+    const now = Date.now();
+    const staleSeen = now - 91 * 24 * 3600 * 1000;
+    const staleCache = now - 25 * 3600 * 1000;
+    const today = new Date(now).toISOString().slice(0, 10);
+    const yesterday = new Date(now - 24 * 3600 * 1000).toISOString().slice(0, 10);
+    await env.DB.batch([
+      env.DB.prepare('INSERT INTO seen(turn_id,created_at) VALUES (?,?)').bind('stale-seen', staleSeen),
+      env.DB.prepare('INSERT INTO seen(turn_id,created_at) VALUES (?,?)').bind('fresh-seen', now),
+      env.DB.prepare('INSERT INTO tokens(hash,user,checked_at) VALUES (?,?,?)').bind('stale-token', 'github:u', staleCache),
+      env.DB.prepare('INSERT INTO tokens(hash,user,checked_at) VALUES (?,?,?)').bind('fresh-token', 'github:u', now),
+      env.DB.prepare('INSERT INTO access(user,project,ok,checked_at) VALUES (?,?,?,?)').bind('github:u', 'github:stale', 1, staleCache),
+      env.DB.prepare('INSERT INTO access(user,project,ok,checked_at) VALUES (?,?,?,?)').bind('github:u', 'github:fresh', 1, now),
+      env.DB.prepare('INSERT INTO ingest_usage(user,day,n) VALUES (?,?,?)').bind('github:u', yesterday, 10),
+      env.DB.prepare('INSERT INTO ingest_usage(user,day,n) VALUES (?,?,?)').bind('github:u', today, 20),
+    ]);
+
+    await pruneStorage(env, now);
+
+    const seen = await env.DB.prepare("SELECT turn_id FROM seen WHERE turn_id IN ('stale-seen','fresh-seen')").all();
+    const tokens = await env.DB.prepare("SELECT hash FROM tokens WHERE hash IN ('stale-token','fresh-token')").all();
+    const accessRows = await env.DB.prepare("SELECT project FROM access WHERE project IN ('github:stale','github:fresh')").all();
+    const usage = await env.DB.prepare('SELECT day, n FROM ingest_usage WHERE user = ?').bind('github:u').all();
+    expect(seen.results.map(r => r.turn_id)).toEqual(['fresh-seen']);
+    expect(tokens.results.map(r => r.hash)).toEqual(['fresh-token']);
+    expect(accessRows.results.map(r => r.project)).toEqual(['github:fresh']);
+    expect(usage.results).toEqual([{ day: today, n: 20 }]);
   });
 });

@@ -1,6 +1,6 @@
 # how-many-prompts: design
 
-A README badge that shows how many AI prompts went into a project. It updates automatically from any supported coding agent.
+A README badge that shows how many AI prompts went into a project. It updates automatically from any supported coding agent. Version 1 supports public GitHub repositories; private and non-GitHub repositories are not counted.
 
 ```md
 [![prompts](https://howmanyprompts.dev/github/OWNER/REPO.svg)](https://howmanyprompts.dev/github/OWNER/REPO)
@@ -11,7 +11,7 @@ A README badge that shows how many AI prompts went into a project. It updates au
 - One command to install, one paste to add the badge. No manual updates.
 - The hook never blocks or slows down an agent.
 - Prompt text never leaves the machine.
-- Private repos stay local until the owner publishes them.
+- Private and non-GitHub repos are not counted.
 - Only people with push access can add to a repo's count.
 
 ## Install
@@ -20,7 +20,7 @@ A README badge that shows how many AI prompts went into a project. It updates au
 npx how-many-prompts
 ```
 
-1. Sign in with GitHub or GitLab (OAuth device flow).
+1. Sign in with GitHub (OAuth device flow with no repository scope in v1).
 2. Add a hook to each installed agent's user-level config, without overwriting existing hooks.
 3. Backfill past prompts from agent transcripts where available.
 4. Print the badge snippet for the current repo.
@@ -28,10 +28,12 @@ npx how-many-prompts
 | Command | What it does |
 |---|---|
 | `hmp` | Install or repair hooks, sign in, print the badge |
-| `hmp status` | Count and sync state for this repo |
-| `hmp publish` | Start syncing a private repo, including its local history |
+| `hmp login` | Sign in and upload waiting prompts |
+| `hmp logout` | Remove the GitHub token from this machine |
+| `hmp status` | Sync state and links for this repo |
 | `hmp ignore` | Never count this repo |
 | `hmp uninstall` | Remove only the hooks we added |
+| `hmp version` | Print the CLI version |
 
 ## Supported agents
 
@@ -57,8 +59,8 @@ A prompt is a message a person submitted. Tool results, subagent turns and retri
 
 ```
 prompt -> hook runs `hmp track` (exits 0 at once) -> local queue (~/.how-many-prompts/)
-  -> public or published repo: background upload -> push-access check -> count +1
-  -> private, not published:   stays local until `hmp publish`
+  -> public GitHub repo:  background upload -> push-access check -> count +1
+  -> private/non-GitHub:  ignored
 ```
 
 Event sent to the server:
@@ -71,16 +73,16 @@ Event sent to the server:
 
 ## Project identity
 
-- The ID is the host's numeric repo ID (`github:<id>`, `gitlab:<id>`), resolved from `origin`. It survives renames and transfers.
-- Other hosts get a generated `p_<random>` ID and are marked unverified.
+- The ID is GitHub's numeric repo ID (`github:<id>`), resolved from `origin`. It survives renames and transfers.
 - Prompts in a repo with no remote wait in the queue until a remote exists.
 
 ## Privacy and trust
 
 - The server stores counts only: per project, agent, contributor and day.
-- A private repo is never sent until you run `hmp publish`. Making a repo public doesn't start syncing by itself.
+- Private and non-GitHub repos are never sent.
 - The auth token lives in the OS keychain.
 - An event counts only if the sender has push access to the repo (checked through the host API, cached for 24 hours).
+- Counts are self-reported. Push access blocks random outsiders, but a maintainer can still fabricate events. Treat counts and leaderboards as approximate signals, not proof of work.
 - Work on a fork counts toward the fork.
 
 ## Badge
@@ -127,10 +129,19 @@ Styles, chosen with `?style=`, the same names as shields.io:
 
 Reference SVGs: `design/badge/svg/`, rendered by `design/badge/generate.mjs`.
 
+## Leaderboards
+
+- `/leaderboards/projects` ranks public GitHub projects by counted prompts. `/leaderboards/agents` ranks agents by aggregate counted prompts across those projects.
+- Both boards support `?window=7d`, `?window=30d` and `?window=all`; 30 days is the default.
+- The homepage shows the all-time top 10 projects.
+- User rankings are not public in v1. Counts store contributor ids internally, but publishing a person-level leaderboard needs explicit opt-in first.
+
 ## Backend
 
 Cloudflare Workers with D1, in `server/`.
 
-- Workers run as isolates, so there are no cold starts. A badge view is one Worker request answered from the edge cache (`max-age=60`); D1 is read only on a cache miss.
+- Workers run as isolates, so there are no cold starts. A badge view is one Worker request answered from the edge cache (`max-age=60`); D1 is read only on a cache miss. Project pages use `no-store`, so they show the current count.
 - Counters are atomic without Durable Objects. D1 runs all writes on one SQLite primary, and each upload is one `db.batch()` transaction: increment the count and total only if the `turn_id` is new, then record the `turn_id`.
-- The server never stores a host token. It keeps a hash of it mapped to the user id, plus push-access results, each for 24 hours.
+- The CLI uploads at most 10 events per request so a normal upload fits the Workers Free D1 statement limit. The server accepts up to 200 events and 5 projects per request for compatibility.
+- Ingest is capped at 2,000 valid event attempts per contributor per UTC day. A rate-limited client keeps its queue and retries later, so events are delayed rather than dropped.
+- The server never stores a host token. It keeps a hash of it mapped to the user id, plus push-access results, each for 24 hours. Hourly pruning deletes those rows after 24 hours, rate-limit rows after their UTC day, and dedupe hashes after 90 days.

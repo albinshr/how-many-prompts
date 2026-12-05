@@ -1,75 +1,140 @@
+import fs from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { KEYCHAIN_SERVICE as SVC, GITLAB, GITLAB_CLIENT_ID } from './paths.mjs';
+import { KEYCHAIN_SERVICE as SVC, GITHUB_WEB, GITHUB_CLIENT_ID, file, ensureHome } from './paths.mjs';
 
-const storeScript = (svc, host, secret) =>
-  `add-generic-password -U -s "${svc}" -a "${host}" -w "${secret}"\n`;
+const HOST = 'github';
+const storeScript = secret =>
+  `add-generic-password -U -s "${SVC}" -a "${HOST}" -w "${secret}"\n`;
 
-export function setToken(host, secret) {
+const tokenFile = () => file(`${SVC.replace(/[^a-z0-9_.-]/gi, '_')}-${HOST}.token`);
+
+const protectScript = `
+[Console]::OutputEncoding = [Text.Encoding]::UTF8;
+Add-Type -AssemblyName System.Security;
+$secret = [Console]::In.ReadToEnd();
+$bytes = [Text.Encoding]::UTF8.GetBytes($secret);
+$protected = [Security.Cryptography.ProtectedData]::Protect($bytes, $null, [Security.Cryptography.DataProtectionScope]::CurrentUser);
+[Console]::Out.Write([Convert]::ToBase64String($protected));
+`;
+
+const unprotectScript = `
+[Console]::OutputEncoding = [Text.Encoding]::UTF8;
+Add-Type -AssemblyName System.Security;
+$protected = [Convert]::FromBase64String([Console]::In.ReadToEnd());
+$bytes = [Security.Cryptography.ProtectedData]::Unprotect($protected, $null, [Security.Cryptography.DataProtectionScope]::CurrentUser);
+[Console]::Out.Write([Text.Encoding]::UTF8.GetString($bytes));
+`;
+
+function powershell(script, input) {
+  return spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script],
+    { input, encoding: 'utf8' });
+}
+
+function setTokenFile(secret) {
+  ensureHome();
+  fs.writeFileSync(tokenFile(), secret, { mode: 0o600 });
+}
+
+function getTokenFile() {
+  try { return fs.readFileSync(tokenFile(), 'utf8'); } catch { return null; }
+}
+
+function deleteTokenFile() {
+  fs.rmSync(tokenFile(), { force: true });
+}
+
+function setTokenWindows(secret) {
+  const r = powershell(protectScript, secret);
+  if (r.status !== 0 || !r.stdout.trim()) throw new Error(`credential protection failed: ${r.stderr?.trim()}`);
+  setTokenFile(r.stdout.trim());
+}
+
+function getTokenWindows() {
+  const encrypted = getTokenFile();
+  if (!encrypted) return null;
+  const r = powershell(unprotectScript, encrypted);
+  return r.status === 0 ? r.stdout.trimEnd() : null;
+}
+
+export function setToken(secret) {
   if (secret.includes('\n') || secret.includes('\r')) {
     throw new Error('refusing to store a token with unsafe characters');
   }
   if (process.platform === 'darwin') {
     const escaped = secret.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
     const r = spawnSync('/usr/bin/security', ['-i'], {
-      input: storeScript(SVC, host, escaped), encoding: 'utf8',
+      input: storeScript(escaped), encoding: 'utf8',
     });
     if (r.status !== 0) throw new Error(`security failed: ${r.stderr?.trim()}`);
   } else if (process.platform === 'linux') {
     const r = spawnSync('secret-tool', ['store', '--label=how-many-prompts',
-      'service', SVC, 'account', host], { input: secret, encoding: 'utf8' });
-    if (r.status !== 0) throw new Error(`secret-tool failed: ${r.stderr?.trim()}`);
+      'service', SVC, 'account', HOST], { input: secret, encoding: 'utf8' });
+    if (r.status !== 0) setTokenFile(secret);
+  } else if (process.platform === 'win32') {
+    setTokenWindows(secret);
   } else {
     throw new Error("Token storage isn't supported on this OS yet.");
   }
 }
 
-export function getTokenRaw(host) {
+export function getTokenRaw() {
   if (process.platform === 'darwin') {
     const r = spawnSync('/usr/bin/security',
-      ['find-generic-password', '-s', SVC, '-a', host, '-w'], { encoding: 'utf8' });
+      ['find-generic-password', '-s', SVC, '-a', HOST, '-w'], { encoding: 'utf8' });
     return r.status === 0 ? r.stdout.trimEnd() : null;
   }
   if (process.platform === 'linux') {
-    const r = spawnSync('secret-tool', ['lookup', 'service', SVC, 'account', host],
+    const r = spawnSync('secret-tool', ['lookup', 'service', SVC, 'account', HOST],
       { encoding: 'utf8' });
-    return r.status === 0 ? r.stdout : null;
+    return r.status === 0 ? r.stdout : getTokenFile();
   }
+  if (process.platform === 'win32') return getTokenWindows();
   return null;
 }
 
-export function deleteToken(host) {
+export function deleteToken() {
   if (process.platform === 'darwin') {
     spawnSync('/usr/bin/security',
-      ['delete-generic-password', '-s', SVC, '-a', host], { encoding: 'utf8' });
+      ['delete-generic-password', '-s', SVC, '-a', HOST], { encoding: 'utf8' });
   } else if (process.platform === 'linux') {
-    spawnSync('secret-tool', ['clear', 'service', SVC, 'account', host],
+    spawnSync('secret-tool', ['clear', 'service', SVC, 'account', HOST],
       { encoding: 'utf8' });
+    deleteTokenFile();
+  } else if (process.platform === 'win32') {
+    deleteTokenFile();
   }
 }
 
-async function refreshGitlab(saved) {
-  const res = await fetch(`${GITLAB}/oauth/token`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
-    body: new URLSearchParams({
-      grant_type: 'refresh_token',
-      client_id: GITLAB_CLIENT_ID,
-      refresh_token: saved.refresh_token,
-    }),
-  });
+async function refreshGithub(saved) {
+  if (!saved.refresh_token) return null;
+  let res;
+  try {
+    res = await fetch(`${GITHUB_WEB}/login/oauth/access_token`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
+      body: new URLSearchParams({
+        grant_type: 'refresh_token',
+        client_id: GITHUB_CLIENT_ID,
+        refresh_token: saved.refresh_token,
+      }),
+    });
+  } catch {
+    return null;
+  }
   if (!res.ok) return null;
   const t = await res.json();
+  if (!t.access_token) return null;
   const next = {
     access_token: t.access_token,
     refresh_token: t.refresh_token ?? saved.refresh_token,
-    expires_at: Date.now() + (t.expires_in ?? 7200) * 1000,
   };
-  setToken('gitlab', JSON.stringify(next));
+  if (t.expires_in) next.expires_at = Date.now() + t.expires_in * 1000;
+  setToken(JSON.stringify(next));
   return next.access_token;
 }
 
-export async function getToken(host) {
-  const raw = getTokenRaw(host);
+export async function getToken() {
+  const raw = getTokenRaw();
   if (!raw) return null;
   let saved;
   try {
@@ -78,8 +143,8 @@ export async function getToken(host) {
     return null;
   }
   if (!saved.access_token) return null;
-  if (host === 'gitlab' && saved.expires_at && saved.expires_at - Date.now() < 60_000) {
-    return refreshGitlab(saved);
+  if (saved.expires_at && saved.expires_at - Date.now() < 60_000) {
+    return refreshGithub(saved);
   }
   return saved.access_token;
 }

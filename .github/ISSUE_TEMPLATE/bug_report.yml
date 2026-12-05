@@ -1,0 +1,55 @@
+name: Bug report
+description: Report broken install, counting, sync, badge, or uninstall behavior
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Never paste GitHub tokens, prompt text, private repository names, or secret file contents into an issue.
+  - type: input
+    id: version
+    attributes:
+      label: hmp version
+      description: Run `hmp --version`.
+      placeholder: 1.0.0
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - macOS
+        - Linux
+        - Windows
+    validations:
+      required: true
+  - type: dropdown
+    id: agent
+    attributes:
+      label: Coding agent
+      options:
+        - Claude Code
+        - Codex
+        - Cursor
+        - Devin
+        - Gemini CLI
+        - Multiple agents
+        - Not agent-specific
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: What happened?
+      description: What you expected, what happened instead, and the exact steps to reproduce.
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Safe command output
+      description: Paste only sanitized output from `hmp status`, `hmp login`, or `hmp uninstall`. Remove tokens, prompt text, and private repository names.
+      render: text
+    validations:
+      required: false

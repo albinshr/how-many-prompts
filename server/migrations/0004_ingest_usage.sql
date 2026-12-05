@@ -1,0 +1,1 @@
+CREATE TABLE ingest_usage (user TEXT NOT NULL, day TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (user, day));

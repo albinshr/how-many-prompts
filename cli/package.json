@@ -1,9 +1,41 @@
 {
   "name": "how-many-prompts",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "type": "module",
-  "bin": { "hmp": "bin/hmp.mjs", "how-many-prompts": "bin/hmp.mjs" },
-  "files": ["bin", "src"],
-  "engines": { "node": ">=18" },
-  "scripts": { "test": "node --test 'test/**/*.test.mjs'" }
+  "bin": {
+    "hmp": "bin/hmp.mjs",
+    "how-many-prompts": "bin/hmp.mjs"
+  },
+  "files": [
+    "bin",
+    "src"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "description": "README badge that counts AI coding prompts",
+  "keywords": [
+    "ai",
+    "prompts",
+    "badge",
+    "github",
+    "claude-code",
+    "codex",
+    "cursor",
+    "devin",
+    "gemini-cli"
+  ],
+  "homepage": "https://howmanyprompts.dev",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/albinshr/how-many-prompts.git"
+  },
+  "license": "MIT",
+  "author": "Albinshr",
+  "publishConfig": {
+    "access": "public"
+  }
 }
