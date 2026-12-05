@@ -30,7 +30,7 @@ function tmp() {
   return { home, hmp };
 }
 const env = (h, extra = {}) => ({
-  ...process.env, HOME: h.home, HMP_HOME: h.hmp, HMP_NO_SYNC: '1',
+  ...process.env, HOME: h.home, USERPROFILE: h.home, HMP_HOME: h.hmp, HMP_NO_SYNC: '1',
   HMP_KEYCHAIN_SERVICE: SVC, ...extra,
 });
 const run = (args, o = {}) => new Promise(resolve => {

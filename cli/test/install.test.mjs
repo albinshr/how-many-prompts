@@ -78,7 +78,7 @@ describe('install', () => {
     assert.equal(installed.hooks.Stop.length, 1); // untouched
     const ours = installed.hooks.UserPromptSubmit;
     assert.equal(ours.length, 1);
-    assert.match(ours[0].hooks[0].command, /\.how-many-prompts\/bin\/hmp-hook/);
+    assert.match(ours[0].hooks[0].command.replaceAll('\\', '/'), /\.how-many-prompts\/bin\/hmp-hook/);
     assert.ok(r.stdout.includes('claude-code: hook added'));
 
     r = await run([], { env: env(h), cwd: h.home });
