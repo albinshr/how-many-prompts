@@ -47,7 +47,7 @@ const rd = (h, rel) => {
 const exists = (h, rel) => fs.existsSync(path.join(h.home, rel));
 
 const spawnHook = (wrapper, args, options) => process.platform === 'win32'
-  ? spawn('cmd.exe', ['/c', wrapper, ...args], options)
+  ? spawn(process.env.ComSpec ?? 'cmd.exe', ['/c', wrapper, ...args], options)
   : spawn(wrapper, args, options);
 
 const CLAUDE_FIXTURE = `{

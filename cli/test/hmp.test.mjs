@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const BIN = fileURLToPath(new URL('../bin/hmp.mjs', import.meta.url));
 const SVC = `hmp-test-${process.pid}-${crypto.randomUUID().slice(0, 8)}`;
@@ -117,9 +117,14 @@ const lines = f => {
   catch { return []; }
 };
 
-const tokenize = async (token = 'tok') => {
-  const { setToken } = await import('../src/auth.mjs');
-  setToken(JSON.stringify({ access_token: token }));
+const AUTH_URL = pathToFileURL(fileURLToPath(new URL('../src/auth.mjs', import.meta.url))).href;
+const authInEnv = (env, body) => execFileSync(process.execPath,
+  ['--input-type=module', '-e', `const m = await import(${JSON.stringify(AUTH_URL)}); ${body}`],
+  { env, encoding: 'utf8' });
+const rawTokenInEnv = env => authInEnv(env, "process.stdout.write(m.getTokenRaw() ?? '')");
+const tokenize = (env, token = 'tok') => {
+  const secret = JSON.stringify({ access_token: token });
+  authInEnv(env, `m.setToken(${JSON.stringify(secret)});`);
 };
 
 // ---- 1-2: track -------------------------------------------------------------
@@ -227,7 +232,7 @@ describe('sync', () => {
     const env = tmpenv();
     const repo = mkRepo(env);
     repoResponses.set('o/pub', { status: 200, body: { id: 11, full_name: 'o/pub', private: false } });
-    await tokenize();
+    tokenize(env);
     const native = 'd4f673ee-aaaa-bbbb-cccc-dddddddddddd';
     const trackEnv = { ...env, HMP_NO_SYNC: '1', DEVIN_PROJECT_DIR: repo };
     await hmp(['track', '--agent', 'devin'], {
@@ -253,7 +258,7 @@ describe('sync', () => {
     const env = tmpenv();
     const repo = mkRepo(env);
     repoResponses.set('o/pub', { status: 200, body: { id: 11, full_name: 'o/pub', private: false } });
-    await tokenize();
+    tokenize(env);
     seed(env, Array.from({ length: 11 }, (_, i) => qline(repo, 700 + i)));
     assert.equal((await hmp(['sync'], { env })).status, 0);
     const batches = received.splice(0);
@@ -266,7 +271,7 @@ describe('sync', () => {
     const env = tmpenv();
     const repo = mkRepo(env, 'git@github.com:o/priv.git');
     repoResponses.set('o/priv', { status: 404, body: {} });
-    await tokenize();
+    tokenize(env);
     seed(env, [qline(repo, 1)]);
     assert.equal((await hmp(['sync'], { env })).status, 0);
     assert.equal(received.length, 0);
@@ -279,7 +284,7 @@ describe('sync', () => {
     const env = tmpenv();
     const repo = mkRepo(env);
     repoResponses.set('o/pub', { status: 200, body: { id: 11, full_name: 'o/pub', private: false } });
-    await tokenize();
+    tokenize(env);
     seed(env, [qline(repo, 2)]);
 
     server.close();
@@ -312,7 +317,7 @@ describe('sync', () => {
     const env = tmpenv();
     const repo = mkRepo(env);
     repoResponses.set('o/pub', { status: 200, body: { id: 11, full_name: 'o/pub', private: false } });
-    await tokenize();
+    tokenize(env);
     seed(env, [qline(repo, 4)]);
     let appended = false;
     const orig = received.push.bind(received);
@@ -331,7 +336,7 @@ describe('sync', () => {
     const env = tmpenv();
     const repo = mkRepo(env, null);
     repoResponses.set('o/pub', { status: 200, body: { id: 11, full_name: 'o/pub', private: false } });
-    await tokenize();
+    tokenize(env);
     seed(env, [qline(repo, 6)]);
     await hmp(['sync'], { env });
     assert.equal(received.length, 0);
@@ -375,8 +380,7 @@ describe('login', () => {
     const r = await hmp(['login', 'github'], { env: { ...env, HMP_GITHUB_CLIENT_ID: 'cid' } });
     assert.equal(r.status, 0, r.stderr + r.stdout);
     assert.ok(r.stdout.includes('ABCD-1234'));
-    const { getToken } = await import('../src/auth.mjs');
-    assert.equal(await getToken(), 'TOK-123');
+    assert.equal(JSON.parse(rawTokenInEnv(env)).access_token, 'TOK-123');
     assert.equal(polls.length, 3);
     assert.equal(deviceStarts.at(-1).includes('scope='), false);
     // persisted HMP_SERVER to config.json
@@ -403,10 +407,9 @@ describe('login', () => {
     const env = tmpenv();
     const repo = mkRepo(env);
     repoResponses.set('o/pub', { status: 200, body: { id: 11, full_name: 'o/pub', private: false } });
-    const { setToken } = await import('../src/auth.mjs');
-    setToken(JSON.stringify({
+    authInEnv(env, `m.setToken(${JSON.stringify(JSON.stringify({
       access_token: 'TOK-OLD', refresh_token: 'RT-1', expires_at: Date.now() - 1000,
-    }));
+    }))});`);
     fs.mkdirSync(env.HMP_HOME, { recursive: true });
     fs.appendFileSync(path.join(env.HMP_HOME, 'queue.jsonl'), JSON.stringify({
       agent: 'codex', turn_id: 'c'.repeat(64), ts: new Date().toISOString(), cwd: repo,
@@ -422,8 +425,7 @@ describe('login', () => {
     assert.ok(refresh.includes('refresh_token=RT-1'));
     assert.ok(!refresh.includes('client_secret'));
 
-    const { getTokenRaw } = await import('../src/auth.mjs');
-    const saved = JSON.parse(getTokenRaw());
+    const saved = JSON.parse(rawTokenInEnv(env));
     assert.equal(saved.access_token, 'TOK-NEW');
     assert.equal(saved.refresh_token, 'RT-2');
   });
@@ -493,12 +495,12 @@ describe('version & logout', () => {
   });
 
   test('logout removes the stored token', async () => {
-    await tokenize('tok-logout');
-    const r = await hmp(['logout'], { env: tmpenv() });
+    const env = tmpenv();
+    tokenize(env, 'tok-logout');
+    const r = await hmp(['logout'], { env });
     assert.equal(r.status, 0);
     assert.ok(r.stdout.includes('Signed out'));
-    const { getTokenRaw } = await import('../src/auth.mjs');
-    assert.equal(getTokenRaw(), null);
+    assert.equal(rawTokenInEnv(env), '');
   });
 });
 
@@ -529,7 +531,7 @@ describe('status & ignore', () => {
     received.splice(0);
     const env = tmpenv();
     const repo = pubRepo(env);
-    await tokenize();
+    tokenize(env);
     seed(env, [qline(repo, 11)]);
     await hmp(['sync'], { env, cwd: repo });
     const r = await hmp(['status'], { env, cwd: repo });
@@ -546,7 +548,7 @@ describe('status & ignore', () => {
     const env = tmpenv();
     const repo = privRepo(env);
     repoResponses.set('o/priv', { status: 404, body: {} });
-    await tokenize();
+    tokenize(env);
     seed(env, [qline(repo, 12)]);
     await hmp(['sync'], { env, cwd: repo });
     const r = await hmp(['status'], { env, cwd: repo });
@@ -558,7 +560,7 @@ describe('status & ignore', () => {
     received.splice(0);
     const env = tmpenv();
     const repo = pubRepo(env);
-    await tokenize();
+    tokenize(env);
     seed(env, [qline(repo, 14)]);
 
     const ig = await hmp(['ignore'], { env, cwd: repo });
