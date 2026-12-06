@@ -116,7 +116,10 @@ export default {
 
 async function getHome(request, env, ctx) {
   const cache = caches.default;
-  const key = cacheKey(new URL(request.url), [['theme', themeMode(request)]]);
+  const key = cacheKey(new URL(request.url), [
+    ['theme', themeMode(request)],
+    ['version', env.CF_VERSION_METADATA?.id ?? 'local'],
+  ]);
   const cached = await cache.match(key);
   if (cached) return cached;
 
