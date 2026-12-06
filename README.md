@@ -6,6 +6,13 @@ Count the AI prompts behind your project. One command sets up tracking in Claude
 
 ## Install
 
+Paste this prompt into your coding agent and it will do the setup for you:
+
+```text
+Install how-many-prompts in this repository. Run `npx how-many-prompts` in the repo root and follow what it prints. When it shows a GitHub sign-in URL and code, show them to me and wait while I sign in, then let the command finish. When it prints the README badge snippet, paste the snippet at the top of this repo's README.md.
+
+```
+
 Requirements: Node 18 or newer, git, and macOS, Linux or Windows.
 
 ```bash
@@ -13,8 +20,6 @@ npx how-many-prompts
 ```
 
 The installer signs you in with GitHub, adds a non-blocking hook to supported coding agents without overwriting existing hooks, backfills past prompts where transcripts are available, and prints the badge snippet for the current repository. Paste the badge into your README once.
-
-Version 1 supports public GitHub repositories. Private and non-GitHub repositories are not counted.
 
 ## Use
 
@@ -49,4 +54,4 @@ This removes only hooks added by `hmp` and restores prior hook configuration. Pr
 
 ## Development
 
-See `DEVELOPMENT.md` for local setup and release steps. See `OPERATIONS.md` for production cost, limits, and abuse controls.
+See `DEVELOPMENT.md` for local setup and release steps. See `ARCHITECTURE.md` for the proposed minimum-resource architecture. See `OPERATIONS.md` for production cost, limits, and abuse controls.
