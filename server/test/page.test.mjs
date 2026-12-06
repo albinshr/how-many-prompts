@@ -300,6 +300,7 @@ describe('home and HEAD', () => {
     const res = await get('/');
     expect(res.status).toBe(200);
     const html = await res.text();
+    expect(html).toContain('<a class="brand" href="/">hmp</a>');
     expect(html).toContain('npx how-many-prompts');
     expect(html).toContain('How it works');
     expect(html).toContain('Run it in a public GitHub repository. Paste the printed badge snippet into README.md once.');

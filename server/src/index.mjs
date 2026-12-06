@@ -359,7 +359,7 @@ function shell(title, body, request) {
     ? linkFor('dark', ' theme-when-light') + linkFor('light', ' theme-when-dark')
     : linkFor(theme === 'dark' ? 'light' : 'dark');
   const themeAttr = theme === 'system' ? '' : ` data-theme="${theme}"`;
-  const nav = `<header class="site-nav"><a class="brand" href="/">how many prompts?</a><nav aria-label="Primary"><a href="/leaderboards/projects">Projects</a><a href="/leaderboards/users">Users</a><a href="/leaderboards/agents">Agents</a>${themeLinks}</nav></header>`;
+  const nav = `<header class="site-nav"><a class="brand" href="/">hmp</a><nav aria-label="Primary"><a href="/leaderboards/projects">Projects</a><a href="/leaderboards/users">Users</a><a href="/leaderboards/agents">Agents</a>${themeLinks}</nav></header>`;
   return `<!doctype html><html lang="en"${themeAttr}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="Count the AI prompts behind public GitHub projects."><title>${esc(title)}</title><style>${PAGE_CSS}</style></head><body><div class="site-shell">${nav}<main>${body}</main><footer><span>Add yours: <code>npx how-many-prompts</code></span></footer></div></body></html>`;
 }
 
