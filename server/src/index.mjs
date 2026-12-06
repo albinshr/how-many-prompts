@@ -17,6 +17,7 @@ const SEEN_RETENTION_MS = 90 * DAY_MS;
 const SEEN_PRUNE_BATCH = 1000;
 const SEEN_PRUNE_MAX_BATCHES = 100;
 const CACHE_RETENTION_MS = DAY_MS;
+const INSTALL_PROMPT = 'Install how-many-prompts in this repository. Run `npx how-many-prompts` in the repo root and follow what it prints. If GitHub sign-in appears, show me the URL and code and wait. When it prints the README badge snippet, add it near the top of README.md.';
 
 const BASE_SECURITY_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
@@ -126,19 +127,15 @@ async function getHome(request, env, ctx) {
   const homeProject = await env.DB.prepare('SELECT total FROM projects WHERE name_lc = ?')
     .bind('github:albinshr/how-many-prompts').first();
   const homeCount = homeProject?.total > 0 ? homeProject.total : null;
-  const body = `<section class="hero"><div><h1>how many prompts?</h1>`
-    + `<p class="lede">Count the AI prompts behind your project. One command sets up tracking for your public GitHub repo without uploading prompt text.</p>`
-    + `<div class="command"><span>$</span> npx how-many-prompts</div>`
-    + `<p>Then use your coding agent as usual. Each prompt updates the count in the README badge, and the badge links to the live count.</p>`
-    + `<p class="muted">Version 1 supports public GitHub repositories on macOS, Linux and Windows. Claude Code, Codex, Cursor, Devin and Gemini CLI are supported.</p></div>`
-    + `<aside class="badge-demo" aria-label="Live badge example"><a href="/github/albinshr/how-many-prompts">${badgeImg('/github/albinshr/how-many-prompts.svg', homeCount)}</a><p>Live count for this repository</p></aside></section>`
-    + `<section class="section"><div class="section-head"><h2>How it works</h2></div><div class="steps">`
-    + `<div class="step"><h3>Install once</h3><div class="command"><span>$</span> npx how-many-prompts</div><p>Run it in a public GitHub repository. Paste the printed badge snippet into README.md once.</p></div>`
-    + `<div class="step"><h3>Prompt normally</h3><p>Supported agents send only count metadata. Prompt text stays local.</p></div>`
-    + `<div class="step"><h3>Watch counts grow</h3><p>The badge, project page, and leaderboards update automatically.</p></div></div></section>`
-    + `<section class="section"><h2>Privacy</h2><p>Prompt text never leaves your machine. The event sent here contains only the agent name, project id, timestamp and a one-way turn hash. GitHub tokens are used to verify identity and push access, and are never stored. The users leaderboard shows GitHub usernames.</p>`
-    + `<p><a href="https://github.com/albinshr/how-many-prompts">Source and documentation</a></p></section>`;
-  const res = new Response(shell('how many prompts?', body, request), {
+  const countNumber = homeCount == null ? '—' : homeCount.toLocaleString('en-US');
+  const countLabel = homeCount == null
+    ? 'this tool is not tracked yet'
+    : `${homeCount === 1 ? 'prompt' : 'prompts'} behind this tool`;
+  const body = `<section class="home" aria-labelledby="home-title"><h1 id="home-title">how many prompts?</h1>`
+    + `<div class="install"><p class="install-label">Paste this prompt into your coding agent</p><pre class="install-prompt">${esc(INSTALL_PROMPT)}</pre><p class="direct-install">or run <code>npx how-many-prompts</code></p></div>`
+    + `<div class="home-bottom"><a class="tool-count" href="/github/albinshr/how-many-prompts"><span class="tool-count-number">${countNumber}</span><span class="tool-count-label">${countLabel}</span></a>`
+    + `<p class="privacy"><strong>Privacy.</strong> Prompt text never leaves your machine. Only the agent name, project id, timestamp and a one-way turn hash are uploaded. The server never stores raw GitHub tokens; counts require push access to a public repo.</p></div></section>`;
+  const res = new Response(shell('how many prompts?', body, request, true), {
     headers: {
       'Content-Type': 'text/html; charset=utf-8',
       'Cache-Control': 'public, max-age=300, s-maxage=300',
@@ -266,24 +263,25 @@ h2{font-size:24px}
 .site-nav nav{display:flex;align-items:center;gap:4px}
 .site-nav nav a{display:inline-flex;align-items:center;min-height:44px;padding:0 10px;color:var(--muted);text-decoration:none}
 .site-nav nav a:hover{color:var(--ink)}
-.hero{display:grid;grid-template-columns:minmax(0,1fr) 250px;gap:56px;align-items:center;padding:72px 0 56px;border-bottom:1px solid var(--line)}
-.hero h1{max-width:9ch;margin-bottom:24px;font-size:clamp(48px,8vw,88px);line-height:.95;letter-spacing:-.065em}
-.lede{max-width:620px;margin-bottom:28px;font-size:20px;line-height:1.45}
 .muted{color:var(--muted)}
-.command{width:fit-content;max-width:100%;margin:0 0 18px;padding:14px 16px;border:1px solid var(--line);border-radius:8px;background:var(--surface);font:15px/1.4 var(--mono);white-space:nowrap;overflow-x:auto}
-.command span{color:var(--accent);font-weight:800}
-.badge-demo{border-left:1px solid var(--line);padding-left:32px}
 .badge{display:block;width:164px;max-width:100%;height:auto}
-.badge-demo p{max-width:190px;margin:14px 0 0;color:var(--muted);font-size:14px}
+.home-shell{min-height:100dvh;padding-bottom:0;display:flex;flex-direction:column}
+.home-shell main{flex:1;min-height:0;display:flex}
+.home{width:min(760px,100%);margin:auto;padding:clamp(16px,4vh,48px) 0;display:flex;flex-direction:column;justify-content:center;gap:clamp(14px,2.6vh,28px)}
+.home h1{font-size:clamp(44px,8vw,84px);line-height:.95;letter-spacing:-.065em}
+.install-label{margin:0 0 8px;font-weight:650}
+.install-prompt{margin:0;padding:clamp(12px,2vw,16px);border:1px solid var(--line);border-radius:8px;background:var(--surface);font:clamp(12px,1.4vw,14px)/1.45 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;user-select:all}
+.direct-install{margin:8px 0 0;color:var(--muted);font-size:14px}
+.home-bottom{display:flex;align-items:flex-end;justify-content:space-between;gap:24px;border-top:1px solid var(--line);padding-top:clamp(12px,2.4vh,24px)}
+.tool-count{display:flex;flex:none;align-items:baseline;gap:8px;text-decoration:none}
+.tool-count-number{font-size:clamp(32px,4.5vw,52px);font-weight:780;line-height:1;letter-spacing:-.055em}
+.tool-count-label{max-width:11ch;color:var(--muted);font-size:14px;line-height:1.2}
+.privacy{max-width:430px;margin:0;color:var(--muted);font-size:13px;line-height:1.45}
+.privacy strong{color:var(--ink)}
 .section{padding:38px 0;border-bottom:1px solid var(--line)}
 .section-head{display:flex;align-items:baseline;justify-content:space-between;gap:20px;margin-bottom:8px}
 .section-head h2{margin-bottom:0}
 .section-head a{flex:none;color:var(--muted);font-size:14px}
-.steps{display:grid;grid-template-columns:repeat(3,1fr);gap:1px;margin-top:18px;border:1px solid var(--line);background:var(--line)}
-.step{padding:20px;background:var(--surface)}
-.step h3{margin:0 0 12px;font-size:17px;line-height:1.2;letter-spacing:-.02em}
-.step p{margin:0;color:var(--muted);font-size:15px}
-.step .command{margin:0 0 12px;padding:9px 10px;background:var(--paper);font-size:13px}
 table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
 td{padding:14px 12px 14px 0;border-top:1px solid var(--line);vertical-align:middle}td:last-child{padding-right:0}
 .board tr:first-child td{border-top:0}
@@ -319,20 +317,40 @@ footer span{min-width:0}
 }
 @media (max-width:760px){
 .site-shell{padding:0 18px 40px}
+.home-shell{padding-bottom:0}
 .site-nav{gap:12px}
 .site-nav nav a{padding:0 7px}
-.hero{display:block;padding:48px 0 42px}
-.hero h1{font-size:clamp(42px,14vw,64px)}
-.badge-demo{margin-top:34px;padding:24px 0 0;border-top:1px solid var(--line);border-left:0}
+.home-bottom{display:block}
+.tool-count{margin-bottom:12px}
+.privacy{max-width:none}
 .section-head{display:block}.section-head a{display:inline-block;margin-top:6px}
-.steps{grid-template-columns:1fr}
 .bar-cell{display:none}
+}
+@media (max-height:700px){
+.home{gap:12px;padding:12px 0}
+.home h1{font-size:clamp(36px,8vh,64px)}
+.install-prompt{padding:10px;font-size:12px}
+.home-bottom{padding-top:12px}
+.privacy{font-size:12px}
 }
 @media (max-width:420px){
 .site-nav{min-height:0;flex-wrap:wrap;row-gap:0;padding:10px 0}
 .site-nav nav{flex:none;flex-basis:100%;margin-left:-7px}
 .site-nav nav a{min-height:36px}
 .site-nav nav .theme-link{margin-left:auto}
+.home-shell .site-nav{min-height:56px;flex-wrap:nowrap;padding:0}
+.home-shell .site-nav nav{flex:1;flex-basis:auto;margin-left:0;justify-content:flex-end}
+.home-shell .site-nav nav a{min-height:44px;padding:0 6px;font-size:14px}
+.home{gap:10px;padding:8px 0}
+.home h1{font-size:clamp(34px,11vw,48px)}
+.install-label{margin-bottom:6px;font-size:14px}
+.install-prompt{padding:9px;font-size:11.5px;line-height:1.35}
+.direct-install{margin-top:6px;font-size:12px}
+.home-bottom{padding-top:10px}
+.tool-count{margin-bottom:8px}
+.tool-count-number{font-size:32px}
+.tool-count-label{max-width:14ch;font-size:12px}
+.privacy{font-size:12px;line-height:1.35}
 }`;
 
 function chartSvg(days) {
@@ -348,7 +366,7 @@ function chartSvg(days) {
     + `<text x="${W}" y="${H - 3}" font-size="10" fill="var(--muted)" text-anchor="end">${days[days.length - 1].day}</text></svg>`;
 }
 
-function shell(title, body, request) {
+function shell(title, body, request, isHome = false) {
   const theme = themeMode(request);
   const url = new URL(request.url);
   const back = encodeURIComponent(url.pathname + url.search);
@@ -360,8 +378,9 @@ function shell(title, body, request) {
     ? linkFor('dark', ' theme-when-light') + linkFor('light', ' theme-when-dark')
     : linkFor(theme === 'dark' ? 'light' : 'dark');
   const themeAttr = theme === 'system' ? '' : ` data-theme="${theme}"`;
-  const nav = `<header class="site-nav"><a class="brand" href="/">hmp</a><nav aria-label="Primary"><a href="/leaderboards/projects">Projects</a><a href="/leaderboards/users">Users</a><a href="/leaderboards/agents">Agents</a>${themeLinks}</nav></header>`;
-  return `<!doctype html><html lang="en"${themeAttr}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="Count the AI prompts behind public GitHub projects."><title>${esc(title)}</title><style>${PAGE_CSS}</style></head><body><div class="site-shell">${nav}<main>${body}</main><footer><span>Add yours: <code>npx how-many-prompts</code></span></footer></div></body></html>`;
+  const nav = `<header class="site-nav"><a class="brand" href="/">HMP</a><nav aria-label="Primary"><a href="/leaderboards/projects">Projects</a><a href="/leaderboards/users">Users</a><a href="/leaderboards/agents">Agents</a>${isHome ? '' : themeLinks}</nav></header>`;
+  const footer = isHome ? '' : '<footer><span>Add yours: <code>npx how-many-prompts</code></span></footer>';
+  return `<!doctype html><html lang="en"${themeAttr}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="Count the AI prompts behind public GitHub projects."><title>${esc(title)}</title><style>${PAGE_CSS}</style></head><body><div class="site-shell${isHome ? ' home-shell' : ''}">${nav}<main>${body}</main>${footer}</div></body></html>`;
 }
 
 // ---- Leaderboards ----------------------------------------------------------

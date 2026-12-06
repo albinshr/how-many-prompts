@@ -295,23 +295,34 @@ describe('home and HEAD', () => {
     expect(res.headers.get('Location')).toBe('https://x/');
   });
 
-  it('home explains install and privacy without a project leaderboard', async () => {
+  it('home is a minimal install page with a live count and privacy note', async () => {
+    await addProject('github:8898', 'albinshr/how-many-prompts', 'github:albinshr/how-many-prompts', 42);
     await addProject('github:8899', 'o/home-top', 'github:o/home-top', 777);
     const res = await get('/');
     expect(res.status).toBe(200);
     const html = await res.text();
-    expect(html).toContain('<a class="brand" href="/">hmp</a>');
-    expect(html).toContain('npx how-many-prompts');
-    expect(html).toContain('How it works');
-    expect(html).toContain('Run it in a public GitHub repository. Paste the printed badge snippet into README.md once.');
-    expect(html).toContain('Each prompt updates the count in the README badge');
-    expect(html).toContain('Prompt text never leaves your machine');
-    expect(html).toContain('The users leaderboard shows GitHub usernames.');
-    expect(html).toContain('public GitHub repositories');
+    expect(html).toContain('<div class="site-shell home-shell">');
+    expect(html).toContain('<a class="brand" href="/">HMP</a>');
+    expect(html).toContain('<h1 id="home-title">how many prompts?</h1>');
+    expect(html).toContain('Paste this prompt into your coding agent');
+    expect(html).toContain('Install how-many-prompts in this repository.');
+    expect(html).toContain('or run <code>npx how-many-prompts</code>');
+    expect(html).toContain('<span class="tool-count-number">42</span>');
+    expect(html).toContain('prompts behind this tool');
+    expect(html).toContain('Prompt text never leaves your machine.');
+    expect(html).toContain('The server never stores raw GitHub tokens; counts require push access to a public repo.');
+    expect(html).not.toContain('How it works');
     expect(html).not.toContain('Top projects');
     expect(html).not.toContain('Full project leaderboard');
     expect(html).not.toContain('o/home-top');
-    expect(html).toContain('href="/leaderboards/projects"');
+    expect(html).not.toContain('<footer>');
+    const navStart = html.indexOf('<nav aria-label="Primary">');
+    const navEnd = html.indexOf('</nav>', navStart);
+    const nav = html.slice(navStart, navEnd);
+    expect(nav).toContain('Projects');
+    expect(nav).toContain('Users');
+    expect(nav).toContain('Agents');
+    expect(nav).not.toContain('theme-link');
   });
 
   it('HEAD answers badge and page headers without a body', async () => {
