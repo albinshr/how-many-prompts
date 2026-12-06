@@ -42,9 +42,29 @@ function cacheKey(url, params = []) {
   return key.toString();
 }
 
+function themeMode(request) {
+  const cookies = request.headers.get('Cookie') ?? '';
+  return cookies.split(';').some(part => part.trim() === 'hmp_theme=dark') ? 'dark' : 'light';
+}
+
+function themeRedirect(request) {
+  const url = new URL(request.url);
+  const theme = url.pathname === '/theme/dark' ? 'dark' : 'light';
+  const back = url.searchParams.get('back') ?? '/';
+  const target = back.startsWith('/') && !back.startsWith('//') ? back : '/';
+  const secure = url.protocol === 'https:' ? '; Secure' : '';
+  return new Response(null, {
+    status: 303,
+    headers: {
+      Location: new URL(target, url).toString(),
+      'Set-Cookie': `hmp_theme=${theme}; Path=/; Max-Age=31536000; SameSite=Lax; HttpOnly${secure}`,
+      'Cache-Control': 'no-store',
+    },
+  });
+}
+
 export async function pruneStorage(env, now = Date.now()) {
   await env.DB.batch([
-    env.DB.prepare('DELETE FROM seen WHERE created_at < ?').bind(now - SEEN_RETENTION_MS),
     env.DB.prepare('DELETE FROM tokens WHERE checked_at < ?').bind(now - CACHE_RETENTION_MS),
     env.DB.prepare('DELETE FROM access WHERE checked_at < ?').bind(now - CACHE_RETENTION_MS),
     env.DB.prepare('DELETE FROM ingest_usage WHERE day < ?').bind(new Date(now).toISOString().slice(0, 10)),
@@ -57,7 +77,8 @@ export default {
     const head = request.method === 'HEAD';
     if (request.method === 'GET' || head) {
       let res;
-      if (url.pathname === '/') res = await getHome(request, env, ctx);
+      if (url.pathname === '/theme/dark' || url.pathname === '/theme/light') res = themeRedirect(request);
+      else if (url.pathname === '/') res = await getHome(request, env, ctx);
       else if (url.pathname === '/leaderboards') {
         const target = new URL('/leaderboards/projects', url);
         target.search = url.search;
@@ -65,7 +86,7 @@ export default {
       } else if (url.pathname === '/leaderboards/projects' || url.pathname === '/leaderboards/agents') {
         res = await getLeaderboard(url, request, env, ctx);
       } else if (url.pathname.endsWith('.svg')) res = await getBadge(url, request, env, ctx);
-      else res = await getPage(url, env);
+      else res = await getPage(url, env, request);
       return head ? new Response(null, { status: res.status, headers: res.headers }) : res;
     }
     if (request.method === 'POST' && url.pathname === '/api/events') {
@@ -81,25 +102,32 @@ export default {
 
 async function getHome(request, env, ctx) {
   const cache = caches.default;
-  const key = cacheKey(new URL(request.url));
+  const key = cacheKey(new URL(request.url), [['theme', themeMode(request)]]);
   const cached = await cache.match(key);
   if (cached) return cached;
 
   const topProjects = await projectLeaderboard(env, 'all', 10);
-  const body = `<h1>how many prompts?</h1>`
-    + `<p>Count the AI prompts behind your project. One command sets up tracking for your public GitHub repo without uploading prompt text.</p>`
-    + `<img class="badge" src="/github/albinshr/how-many-prompts.svg" alt="prompt count badge">`
-    + `<h2>Install</h2><p class="command"><span>$</span> npx how-many-prompts</p>`
+  const homeProject = await env.DB.prepare('SELECT total FROM projects WHERE name_lc = ?')
+    .bind('github:albinshr/how-many-prompts').first();
+  const homeCount = homeProject?.total > 0 ? homeProject.total : null;
+  const body = `<section class="hero"><div><h1>how many prompts?</h1>`
+    + `<p class="lede">Count the AI prompts behind your project. One command sets up tracking for your public GitHub repo without uploading prompt text.</p>`
+    + `<div class="command"><span>$</span> npx how-many-prompts</div>`
     + `<p>Then use your coding agent as usual. Each prompt updates the count in the README badge, and the badge links to the live count.</p>`
-    + `<p>Version 1 supports public GitHub repositories on macOS, Linux and Windows. Claude Code, Codex, Cursor, Devin and Gemini CLI are supported.</p>`
-    + `<h2>Top projects</h2>${renderProjectRows(topProjects)}`
-    + `<p><a href="/leaderboards/projects">Full project leaderboard</a></p>`
-    + `<h2>Privacy</h2><p>Prompt text never leaves your machine. The event sent here contains only the agent name, project id, timestamp and a one-way turn hash. GitHub tokens are used to verify identity and push access, and are never stored.</p>`
-    + `<p><a href="https://github.com/albinshr/how-many-prompts">Source and documentation</a></p>`;
-  const res = new Response(shell('how many prompts?', body), {
+    + `<p class="muted">Version 1 supports public GitHub repositories on macOS, Linux and Windows. Claude Code, Codex, Cursor, Devin and Gemini CLI are supported.</p></div>`
+    + `<aside class="badge-demo" aria-label="Live badge example"><a href="/github/albinshr/how-many-prompts">${badgeImg('/github/albinshr/how-many-prompts.svg', homeCount)}</a><p>Live count for this repository</p></aside></section>`
+    + `<section class="section"><div class="section-head"><h2>How it works</h2></div><div class="steps">`
+    + `<div class="step"><h3>Install once</h3><div class="command"><span>$</span> npx how-many-prompts</div><p>Run it in a public GitHub repository. Paste the printed badge snippet into README.md once.</p></div>`
+    + `<div class="step"><h3>Prompt normally</h3><p>Supported agents send only count metadata. Prompt text stays local.</p></div>`
+    + `<div class="step"><h3>Watch counts grow</h3><p>The badge, project page, and leaderboards update automatically.</p></div></div></section>`
+    + `<section class="section"><div class="section-head"><h2>Top projects</h2><a href="/leaderboards/projects">Full project leaderboard</a></div>${renderProjectRows(topProjects)}</section>`
+    + `<section class="section"><h2>Privacy</h2><p>Prompt text never leaves your machine. The event sent here contains only the agent name, project id, timestamp and a one-way turn hash. GitHub tokens are used to verify identity and push access, and are never stored.</p>`
+    + `<p><a href="https://github.com/albinshr/how-many-prompts">Source and documentation</a></p></section>`;
+  const res = new Response(shell('how many prompts?', body, request), {
     headers: {
       'Content-Type': 'text/html; charset=utf-8',
       'Cache-Control': 'public, max-age=300, s-maxage=300',
+      Vary: 'Cookie',
       ...HTML_SECURITY_HEADERS,
     },
   });
@@ -201,43 +229,86 @@ const esc = s => String(s)
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
   .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 
-const PAGE_CSS = `
-:root{color-scheme:light dark}
-body{font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;max-width:760px;margin:0 auto;padding:32px 20px 48px;background:#fff;color:#1a1a1a}
-a{color:#6E44FF;text-decoration:none}
-h1{font-size:22px;margin:0 0 4px}
-.muted{color:#767676}
-.total{font-size:32px;font-weight:700;margin:16px 0 4px}
-.badge{margin:8px 0 24px}
-h2{font-size:14px;text-transform:uppercase;letter-spacing:.06em;color:#767676;margin:28px 0 10px}
-table{width:100%;border-collapse:collapse}
-td{padding:5px 0 5px 12px;font-variant-numeric:tabular-nums;white-space:nowrap}td:first-child{padding-left:0}
-.bar{height:8px;border-radius:4px;background:#6E44FF}
-.site-nav{display:flex;flex-wrap:wrap;row-gap:8px;justify-content:space-between;align-items:baseline;gap:20px;border-bottom:1px solid #e4dff2;padding-bottom:12px;margin-bottom:32px}
-.site-nav a{color:#1a1a1a}.site-nav a.brand{font-weight:700;white-space:nowrap}.site-nav nav a{margin-left:16px}.site-nav nav a:first-child{margin-left:0}
-.board td{border-top:1px solid #e4dff2;padding-top:10px;padding-bottom:10px}
-.board td:nth-child(2){white-space:normal;overflow-wrap:anywhere}
-.board td.agent-name{overflow-wrap:normal}
-.board tr:first-child td{border-top:0}
-.rank{width:1.5em;color:#6E44FF;font-weight:700}
-.count{text-align:right;font-weight:650}
-.share{width:4em;text-align:right;color:#767676}
-.windows{display:flex;flex-wrap:wrap;gap:16px;margin:18px 0 20px}.windows a{color:#767676;white-space:nowrap}.windows a[aria-current]{color:#1a1a1a;font-weight:700;text-decoration:underline;text-decoration-color:#6E44FF;text-underline-offset:4px}
-.command{font:14px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:#f5f2ff;border-left:3px solid #6E44FF;padding:12px 14px;overflow-x:auto;white-space:nowrap}
-.command span{color:#6E44FF;font-weight:700}
-.empty{padding:18px 0;color:#767676}
-footer{margin-top:40px;color:#767676;font-size:13px}
-@media (max-width:560px){
-body{padding:24px 16px 40px}
-.board td{padding-left:6px}
-.bar-cell{display:none}
+function badgeImg(src, count) {
+  const [, width, height] = countBadge(count).match(/width="([\d.]+)" height="(\d+)"/);
+  return `<img class="badge" src="${src}" width="${Math.ceil(Number(width))}" height="${height}" alt="prompt count badge">`;
 }
-@media (prefers-color-scheme:dark){
-body{background:#14101f;color:#e8e6f0}
-.command{background:#211a36}
-.site-nav,.board td{border-color:#352c52}
-.site-nav a,.windows a[aria-current]{color:#e8e6f0}
-.muted,h2,footer,.share,.windows a,.empty{color:#9b93b8}
+
+const PAGE_CSS = `
+:root{color-scheme:light;--paper:#FAFAF8;--surface:#fff;--ink:#1E2028;--muted:#626575;--line:#E5E3DE;--accent:#6E44FF;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+:root[data-theme="dark"]{color-scheme:dark;--paper:#14131A;--surface:#1B1A21;--ink:#F4F3EE;--muted:#A8A5B4;--line:#37343F;--accent:#9A82FF}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+a{color:inherit;text-decoration-color:var(--accent);text-underline-offset:3px}
+a:hover{color:var(--accent)}
+a:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+p{margin:0 0 16px}
+h1,h2{margin:0;letter-spacing:-.04em;line-height:1}
+h2{font-size:24px}
+.site-shell{width:min(1060px,100%);margin:0 auto;padding:0 24px 48px}
+.site-nav{min-height:72px;display:flex;align-items:center;justify-content:space-between;gap:20px;border-bottom:1px solid var(--line)}
+.brand{font-weight:750;text-decoration:none;white-space:nowrap}
+.site-nav nav{display:flex;align-items:center;gap:4px}
+.site-nav nav a{display:inline-flex;align-items:center;min-height:44px;padding:0 10px;color:var(--muted);text-decoration:none}
+.site-nav nav a:hover{color:var(--ink)}
+.hero{display:grid;grid-template-columns:minmax(0,1fr) 250px;gap:56px;align-items:center;padding:72px 0 56px;border-bottom:1px solid var(--line)}
+.hero h1{max-width:9ch;margin-bottom:24px;font-size:clamp(48px,8vw,88px);line-height:.95;letter-spacing:-.065em}
+.lede{max-width:620px;margin-bottom:28px;font-size:20px;line-height:1.45}
+.muted{color:var(--muted)}
+.command{width:fit-content;max-width:100%;margin:0 0 18px;padding:14px 16px;border:1px solid var(--line);border-radius:8px;background:var(--surface);font:15px/1.4 var(--mono);white-space:nowrap;overflow-x:auto}
+.command span{color:var(--accent);font-weight:800}
+.badge-demo{border-left:1px solid var(--line);padding-left:32px}
+.badge{display:block;width:164px;max-width:100%;height:auto}
+.badge-demo p{max-width:190px;margin:14px 0 0;color:var(--muted);font-size:14px}
+.section{padding:38px 0;border-bottom:1px solid var(--line)}
+.section-head{display:flex;align-items:baseline;justify-content:space-between;gap:20px;margin-bottom:8px}
+.section-head h2{margin-bottom:0}
+.section-head a{flex:none;color:var(--muted);font-size:14px}
+.steps{display:grid;grid-template-columns:repeat(3,1fr);gap:1px;margin-top:18px;border:1px solid var(--line);background:var(--line)}
+.step{padding:20px;background:var(--surface)}
+.step h3{margin:0 0 12px;font-size:17px;line-height:1.2;letter-spacing:-.02em}
+.step p{margin:0;color:var(--muted);font-size:15px}
+.step .command{margin:0 0 12px;padding:9px 10px;background:var(--paper);font-size:13px}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+td{padding:14px 12px 14px 0;border-top:1px solid var(--line);vertical-align:middle}td:last-child{padding-right:0}
+.board tr:first-child td{border-top:0}
+.board td:nth-child(2){overflow-wrap:anywhere}
+.board a{font-weight:650;text-decoration:underline;text-decoration-color:var(--line);text-underline-offset:3px}
+.board a:hover{text-decoration-color:var(--accent)}
+.rank{width:2rem;color:var(--accent);font:700 14px/1.4 var(--mono)}
+.count{text-align:right;font-family:var(--mono);font-weight:700}
+.share{width:4em;text-align:right;color:var(--muted)}
+.bar-cell{width:35%}
+.bar{height:6px;border-radius:99px;background:var(--accent)}
+.windows{display:flex;flex-wrap:wrap;gap:4px 14px;margin:0 0 8px}
+.windows a{display:inline-flex;align-items:center;min-height:44px;color:var(--muted);text-decoration:none;white-space:nowrap}
+.windows a[aria-current]{color:var(--ink);font-weight:700;text-decoration:underline;text-decoration-color:var(--accent);text-underline-offset:6px}
+.page-head{padding:56px 0 30px;border-bottom:1px solid var(--line)}
+.page-head h1{margin-bottom:12px;font-size:clamp(36px,6vw,58px);line-height:1.02;overflow-wrap:anywhere}
+.page-head h1 a{text-decoration:none}.page-head h1 a:hover{text-decoration:underline;text-decoration-color:var(--accent)}
+.page-head .muted{max-width:700px;font-size:17px}
+.project-summary{padding:30px 0;border-bottom:1px solid var(--line)}
+.total{margin:22px 0 0;font-size:clamp(44px,10vw,88px);font-weight:780;line-height:.95;letter-spacing:-.06em}
+.chart{display:block;width:100%;color:var(--muted)}
+.empty{padding:18px 0;color:var(--muted)}
+footer{display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px 24px;padding:28px 0 0;color:var(--muted);font-size:14px}code{font-family:var(--mono)}.footer-theme{display:none}
+@media (max-width:760px){
+.site-shell{padding:0 18px 40px}
+.site-nav{gap:12px}
+.site-nav nav a{padding:0 7px}
+.hero{display:block;padding:48px 0 42px}
+.hero h1{font-size:clamp(42px,14vw,64px)}
+.badge-demo{margin-top:34px;padding:24px 0 0;border-top:1px solid var(--line);border-left:0}
+.section-head{display:block}.section-head a{display:inline-block;margin-top:6px}
+.steps{grid-template-columns:1fr}
+.bar-cell{display:none}
+.site-nav .nav-theme{display:none}
+.footer-theme{display:inline}
+}
+@media (max-width:380px){
+.site-nav{min-height:0;flex-wrap:wrap;row-gap:0;padding:10px 0}
+.site-nav nav{flex-basis:100%;margin-left:-7px}
+.site-nav nav a{min-height:36px}
 }`;
 
 function chartSvg(days) {
@@ -246,16 +317,24 @@ function chartSvg(days) {
   const bw = W / days.length;
   const bars = days.map((d, i) => {
     const h = Math.round(d.n / max * (H - pad));
-    return `<rect x="${(i * bw).toFixed(1)}" y="${H - pad - h}" width="${(bw - 1.5).toFixed(1)}" height="${h}" fill="#6E44FF" rx="1"><title>${d.day}: ${d.n}</title></rect>`;
+    return `<rect x="${(i * bw).toFixed(1)}" y="${H - pad - h}" width="${(bw - 1.5).toFixed(1)}" height="${h}" fill="var(--accent)" rx="1"><title>${d.day}: ${d.n}</title></rect>`;
   }).join('');
-  return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="prompts per day">${bars}`
-    + `<text x="0" y="${H - 3}" font-size="10" fill="#9b93b8">${days[0].day}</text>`
-    + `<text x="${W}" y="${H - 3}" font-size="10" fill="#9b93b8" text-anchor="end">${days[days.length - 1].day}</text></svg>`;
+  return `<svg class="chart" viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="prompts per day">${bars}`
+    + `<text x="0" y="${H - 3}" font-size="10" fill="var(--muted)">${days[0].day}</text>`
+    + `<text x="${W}" y="${H - 3}" font-size="10" fill="var(--muted)" text-anchor="end">${days[days.length - 1].day}</text></svg>`;
 }
 
-function shell(title, body) {
-  const nav = `<header class="site-nav"><a class="brand" href="/">how many prompts?</a><nav><a href="/leaderboards/projects">Projects</a><a href="/leaderboards/agents">Agents</a></nav></header>`;
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="Count the AI prompts behind public GitHub projects."><title>${esc(title)}</title><style>${PAGE_CSS}</style></head><body>${nav}${body}<footer>Add yours: <code>npx how-many-prompts</code></footer></body></html>`;
+function shell(title, body, request) {
+  const theme = themeMode(request);
+  const next = theme === 'dark' ? 'light' : 'dark';
+  const url = new URL(request.url);
+  const back = encodeURIComponent(url.pathname + url.search);
+  const shortLabel = next === 'dark' ? 'Dark' : 'Light';
+  const label = next === 'dark' ? 'Dark mode' : 'Light mode';
+  const themeLink = `<a class="theme-link footer-theme" href="/theme/${next}?back=${back}" aria-label="Switch to ${next} mode">${label}</a>`;
+  const navThemeLink = `<a class="theme-link nav-theme" href="/theme/${next}?back=${back}" aria-label="Switch to ${next} mode">${shortLabel}</a>`;
+  const nav = `<header class="site-nav"><a class="brand" href="/">how many prompts?</a><nav aria-label="Primary"><a href="/leaderboards/projects">Projects</a><a href="/leaderboards/agents">Agents</a>${navThemeLink}</nav></header>`;
+  return `<!doctype html><html lang="en" data-theme="${theme}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="Count the AI prompts behind public GitHub projects."><title>${esc(title)}</title><style>${PAGE_CSS}</style></head><body><div class="site-shell">${nav}<main>${body}</main><footer><span>Add yours: <code>npx how-many-prompts</code></span>${themeLink}</footer></div></body></html>`;
 }
 
 // ---- Leaderboards ----------------------------------------------------------
@@ -327,7 +406,7 @@ function renderAgentRows(rows) {
       + `<td class="agent-name">${esc(AGENT_NAMES[r.agent] ?? r.agent)}</td>`
       + `<td class="count">${r.n.toLocaleString('en-US')}</td>`
       + `<td class="share">${pct}%</td>`
-      + `<td class="bar-cell" style="width:35%"><div class="bar" style="width:${pct}%"></div></td></tr>`;
+      + `<td class="bar-cell"><div class="bar" style="width:${pct}%"></div></td></tr>`;
   }).join('');
   return `<table class="board"><tbody>${body}</tbody></table>`;
 }
@@ -343,7 +422,7 @@ async function getLeaderboard(url, request, env, ctx) {
   const cache = caches.default;
   const agents = url.pathname === '/leaderboards/agents';
   const win = windowKey(url.searchParams.get('window') ?? '30d');
-  const key = cacheKey(url, [['window', win]]);
+  const key = cacheKey(url, [['window', win], ['theme', themeMode(request)]]);
   const cached = await cache.match(key);
   if (cached) return cached;
 
@@ -352,12 +431,13 @@ async function getLeaderboard(url, request, env, ctx) {
   const note = agents
     ? 'Aggregate counted prompts across tracked public GitHub repositories.'
     : 'Public GitHub repositories ranked by counted prompts. Counts are self-reported by contributors with push access.';
-  const body = `<h1>${title}</h1><p class="muted">${note}</p>${windowNav(win)}`
-    + (agents ? renderAgentRows(rows) : renderProjectRows(rows));
-  const res = new Response(shell(title, body), {
+  const body = `<section class="page-head"><h1>${title}</h1><p class="muted">${note}</p></section>`
+    + `<section class="section">${windowNav(win)}${agents ? renderAgentRows(rows) : renderProjectRows(rows)}</section>`;
+  const res = new Response(shell(title, body, request), {
     headers: {
       'Content-Type': 'text/html; charset=utf-8',
       'Cache-Control': 'public, max-age=120, s-maxage=120',
+      Vary: 'Cookie',
       ...HTML_SECURITY_HEADERS,
     },
   });
@@ -365,7 +445,7 @@ async function getLeaderboard(url, request, env, ctx) {
   return res;
 }
 
-async function renderPage(proj, path, env) {
+async function renderPage(proj, path, env, request) {
   const today = new Date();
   const cutoff = new Date(today - 89 * DAY_MS).toISOString().slice(0, 10);
   const [{ results: dayRows }, { results: agentRows }] = await env.DB.batch([
@@ -383,38 +463,39 @@ async function renderPage(proj, path, env) {
 
   const rows = agentRows.map(r => {
     const pct = Math.round(r.n / proj.total * 100);
-    return `<tr><td>${esc(AGENT_NAMES[r.agent] ?? r.agent)}</td>`
-      + `<td style="text-align:right">${r.n.toLocaleString('en-US')}</td>`
-      + `<td style="text-align:right;width:3em">${pct}%</td>`
-      + `<td style="width:40%"><div class="bar" style="width:${pct}%"></div></td></tr>`;
+    return `<tr><td class="agent-name">${esc(AGENT_NAMES[r.agent] ?? r.agent)}</td>`
+      + `<td class="count">${r.n.toLocaleString('en-US')}</td>`
+      + `<td class="share">${pct}%</td>`
+      + `<td class="bar-cell"><div class="bar" style="width:${pct}%"></div></td></tr>`;
   }).join('');
   const total = `${proj.total.toLocaleString('en-US')} ${proj.total === 1 ? 'prompt' : 'prompts'}`;
-  const body = `<h1><a href="https://github.com/${esc(proj.name)}">${esc(proj.name)}</a></h1>`
-    + `<p class="muted">${esc(proj.id)}</p>`
-    + `<img class="badge" src="${path}.svg?v=${proj.total}" alt="prompt count badge">`
-    + `<p class="total">${total}</p>`
-    + `<h2>Last 90 days</h2>${chartSvg(days)}`
-    + `<h2>By agent</h2><table>${rows}</table>`;
-  return shell(`${proj.name}: ${total}`, body);
+  const badgePath = `${path}.svg?v=${proj.total}`;
+  const body = `<section class="page-head"><h1><a href="https://github.com/${esc(proj.name)}">${esc(proj.name)}</a></h1>`
+    + `<p class="muted">${esc(proj.id)}</p></section>`
+    + `<section class="project-summary">${badgeImg(badgePath, proj.total)}`
+    + `<p class="total">${total}</p></section>`
+    + `<section class="section"><h2>Last 90 days</h2>${chartSvg(days)}</section>`
+    + `<section class="section"><h2>By agent</h2><table class="split"><tbody>${rows}</tbody></table></section>`;
+  return shell(`${proj.name}: ${total}`, body, request);
 }
 
-function renderUntracked(rest, path) {
-  const body = `<h1>${esc(rest)}</h1>`
-    + `<img class="badge" src="${path}.svg" alt="prompt count badge">`
+function renderUntracked(rest, path, request) {
+  const body = `<section class="page-head"><h1>${esc(rest)}</h1></section>`
+    + `<section class="section">${badgeImg(path + '.svg', null)}`
     + `<p>${esc(rest)} isn't tracked yet.</p>`
-    + `<p>Type a prompt in a supported coding agent, then refresh this page. Private and non-GitHub repositories are not counted.</p>`;
-  return shell(`${rest} isn't tracked yet`, body);
+    + `<p>Type a prompt in a supported coding agent, then refresh this page. Private and non-GitHub repositories are not counted.</p></section>`;
+  return shell(`${rest} isn't tracked yet`, body, request);
 }
 
-async function getPage(url, env) {
+async function getPage(url, env, request) {
   const m = url.pathname.match(/^\/github\/([^/]+\/[^/]+)$/);
   if (!m) return new Response('not found', { status: 404 });
 
   const proj = await resolveProject(m[1], env);
   const tracked = proj && proj.total > 0;
   const html = tracked
-    ? await renderPage(proj, url.pathname, env)
-    : renderUntracked(m[1], url.pathname);
+    ? await renderPage(proj, url.pathname, env, request)
+    : renderUntracked(m[1], url.pathname, request);
   return new Response(html, {
     status: tracked ? 200 : 404,
     headers: {

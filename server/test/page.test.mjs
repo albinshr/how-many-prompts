@@ -185,12 +185,42 @@ describe('leaderboards', () => {
 });
 
 describe('home and HEAD', () => {
+  it('light is default and the dark preference round-trips without scripts', async () => {
+    await addProject('github:8897', 'o/theme', 'github:o/theme', 1);
+    await addCount('github:8897', day(0), 'devin', 1);
+    const light = await get('/github/o/theme');
+    const lightHtml = await light.text();
+    expect(lightHtml).toContain('<html lang="en" data-theme="light">');
+    expect(lightHtml).toContain('href="/theme/dark?back=%2Fgithub%2Fo%2Ftheme"');
+
+    const toggle = await SELF.fetch('https://x/theme/dark?back=%2Fleaderboards%2Fprojects%3Fwindow%3Dall', { redirect: 'manual' });
+    expect(toggle.status).toBe(303);
+    expect(toggle.headers.get('Location')).toBe('https://x/leaderboards/projects?window=all');
+    expect(toggle.headers.get('Cache-Control')).toBe('no-store');
+    const cookie = toggle.headers.get('Set-Cookie');
+    expect(cookie).toContain('hmp_theme=dark');
+    expect(cookie).toContain('HttpOnly');
+
+    const dark = await SELF.fetch('https://x/github/o/theme', { headers: { Cookie: 'hmp_theme=dark' } });
+    const darkHtml = await dark.text();
+    expect(darkHtml).toContain('<html lang="en" data-theme="dark">');
+    expect(darkHtml).toContain('href="/theme/light?back=%2Fgithub%2Fo%2Ftheme"');
+  });
+
+  it('theme redirects only return to local paths', async () => {
+    const res = await SELF.fetch('https://x/theme/dark?back=https%3A%2F%2Fevil.example', { redirect: 'manual' });
+    expect(res.status).toBe(303);
+    expect(res.headers.get('Location')).toBe('https://x/');
+  });
+
   it('home explains install and privacy and links to top projects', async () => {
     await addProject('github:8899', 'o/home-top', 'github:o/home-top', 777);
     const res = await get('/');
     expect(res.status).toBe(200);
     const html = await res.text();
     expect(html).toContain('npx how-many-prompts');
+    expect(html).toContain('How it works');
+    expect(html).toContain('Run it in a public GitHub repository. Paste the printed badge snippet into README.md once.');
     expect(html).toContain('Each prompt updates the count in the README badge');
     expect(html).toContain('Prompt text never leaves your machine');
     expect(html).toContain('public GitHub repositories');

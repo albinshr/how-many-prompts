@@ -129,6 +129,18 @@ Styles, chosen with `?style=`, the same names as shields.io:
 
 Reference SVGs: `design/badge/svg/`, rendered by `design/badge/generate.mjs`.
 
+## Website
+
+The website uses one restrained palette on the 60/30/10 rule: neutral paper for about 60% of the visual field, ink for about 30%, and prompt violet only for the remaining 10% (links, ranks, focus, data and the badge). Muted text and borders are tints of those tokens, not extra hues.
+
+| Role | Light | Dark |
+|---|---|---|
+| Paper (60%) | `#FAFAF8` | `#14131A` |
+| Ink (30%) | `#1E2028` | `#F4F3EE` |
+| Prompt violet (10%) | `#6E44FF` | `#9A82FF` |
+
+Light is the default. The Dark/Light link stores `hmp_theme` in a first-party cookie and the server renders `data-theme`; no JavaScript is required, so the pages keep `script-src 'none'`. Dark mode remaps the same three roles rather than introducing a second palette.
+
 ## Leaderboards
 
 - `/leaderboards/projects` ranks public GitHub projects by counted prompts. `/leaderboards/agents` ranks agents by aggregate counted prompts across those projects.
