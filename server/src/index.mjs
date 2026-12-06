@@ -120,7 +120,6 @@ async function getHome(request, env, ctx) {
   const cached = await cache.match(key);
   if (cached) return cached;
 
-  const topProjects = await projectLeaderboard(env, 'all', 10);
   const homeProject = await env.DB.prepare('SELECT total FROM projects WHERE name_lc = ?')
     .bind('github:albinshr/how-many-prompts').first();
   const homeCount = homeProject?.total > 0 ? homeProject.total : null;
@@ -134,7 +133,6 @@ async function getHome(request, env, ctx) {
     + `<div class="step"><h3>Install once</h3><div class="command"><span>$</span> npx how-many-prompts</div><p>Run it in a public GitHub repository. Paste the printed badge snippet into README.md once.</p></div>`
     + `<div class="step"><h3>Prompt normally</h3><p>Supported agents send only count metadata. Prompt text stays local.</p></div>`
     + `<div class="step"><h3>Watch counts grow</h3><p>The badge, project page, and leaderboards update automatically.</p></div></div></section>`
-    + `<section class="section"><div class="section-head"><h2>Top projects</h2><a href="/leaderboards/projects">Full project leaderboard</a></div>${renderProjectRows(topProjects)}</section>`
     + `<section class="section"><h2>Privacy</h2><p>Prompt text never leaves your machine. The event sent here contains only the agent name, project id, timestamp and a one-way turn hash. GitHub tokens are used to verify identity and push access, and are never stored. The users leaderboard shows GitHub usernames.</p>`
     + `<p><a href="https://github.com/albinshr/how-many-prompts">Source and documentation</a></p></section>`;
   const res = new Response(shell('how many prompts?', body, request), {

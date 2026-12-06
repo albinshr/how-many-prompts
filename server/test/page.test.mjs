@@ -295,7 +295,7 @@ describe('home and HEAD', () => {
     expect(res.headers.get('Location')).toBe('https://x/');
   });
 
-  it('home explains install and privacy and links to top projects', async () => {
+  it('home explains install and privacy without a project leaderboard', async () => {
     await addProject('github:8899', 'o/home-top', 'github:o/home-top', 777);
     const res = await get('/');
     expect(res.status).toBe(200);
@@ -308,8 +308,9 @@ describe('home and HEAD', () => {
     expect(html).toContain('Prompt text never leaves your machine');
     expect(html).toContain('The users leaderboard shows GitHub usernames.');
     expect(html).toContain('public GitHub repositories');
-    expect(html).toContain('Top projects');
-    expect(html).toContain('o/home-top');
+    expect(html).not.toContain('Top projects');
+    expect(html).not.toContain('Full project leaderboard');
+    expect(html).not.toContain('o/home-top');
     expect(html).toContain('href="/leaderboards/projects"');
   });
 
