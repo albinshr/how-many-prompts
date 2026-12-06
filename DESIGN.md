@@ -80,8 +80,8 @@ Event sent to the server:
 
 - The server stores counts only: per project, agent, contributor and day.
 - Private and non-GitHub repos are never sent.
-- The auth token lives in the OS keychain.
-- An event counts only if the sender has push access to the repo (checked through the host API, cached for 24 hours).
+- The auth token uses native credential protection: macOS Keychain, Linux Secret Service, or Windows DPAPI. Linux systems without Secret Service fall back to a user-only `0600` file inside `~/.how-many-prompts`.
+- An event counts only if the sender has push access to a public repo (checked through the host API, cached for 24 hours, so permission and visibility changes can take up to 24 hours to apply).
 - Counts are self-reported. Push access blocks random outsiders, but a maintainer can still fabricate events. Treat counts and leaderboards as approximate signals, not proof of work.
 - Work on a fork counts toward the fork.
 
@@ -139,14 +139,14 @@ The website uses one restrained palette on the 60/30/10 rule: neutral paper for 
 | Ink (30%) | `#1E2028` | `#F4F3EE` |
 | Prompt violet (10%) | `#6E44FF` | `#9A82FF` |
 
-Light is the default. The footer sun/moon icon stores `hmp_theme` in a first-party cookie and the server renders `data-theme`; no JavaScript is required, so the pages keep `script-src 'none'`. Dark mode remaps the same three roles rather than introducing a second palette.
+The OS light or dark preference is the default. The primary-navigation sun/moon icon stores `hmp_theme` in a first-party cookie as an explicit override, and the server renders `data-theme` only for that override. CSS `prefers-color-scheme` chooses the unconfigured theme and which opposite-mode icon is visible; no JavaScript is required, so the pages keep `script-src 'none'`. Dark mode remaps the same three roles rather than introducing a second palette.
 
 ## Leaderboards
 
-- `/leaderboards/projects` ranks public GitHub projects by counted prompts. `/leaderboards/agents` ranks agents by aggregate counted prompts across those projects.
-- Both boards support `?window=7d`, `?window=30d` and `?window=all`; 30 days is the default.
+- `/leaderboards/projects` ranks public GitHub projects by counted prompts. `/leaderboards/users` ranks GitHub users by aggregate counted prompts across those projects. `/leaderboards/agents` ranks agents by aggregate counted prompts across those projects.
+- All three boards support `?window=7d`, `?window=30d` and `?window=all`; 30 days is the default.
 - The homepage shows the all-time top 10 projects.
-- User rankings are not public in v1. Counts store contributor ids internally, but publishing a person-level leaderboard needs explicit opt-in first.
+- Counts store durable GitHub user ids. The users leaderboard resolves and stores public GitHub logins so it can link to contributor profiles.
 
 ## Backend
 

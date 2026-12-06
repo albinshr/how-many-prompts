@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import { HOME, file, ensureHome, serverUrl, readJson, writeJson } from './paths.mjs';
+import { HOME, file, ensureHome, serverUrl, readJson, writeJson, insecureHttpUrl } from './paths.mjs';
 import { resolveProject } from './project.mjs';
 import { getToken } from './auth.mjs';
 
@@ -123,6 +123,12 @@ async function processEvents(events, state) {
   const pending = [...byProject.values()].flat().map(i => i._src);
   const token = await getToken();
   if (!token) return kept.concat(pending);
+  const server = serverUrl();
+  if (insecureHttpUrl(server)) {
+    logSync('refused insecure HTTP server');
+    console.log('Refusing to upload over insecure HTTP. Use HTTPS, or set HMP_ALLOW_INSECURE_HTTP=1 for a trusted private network. Events remain queued.');
+    return kept.concat(pending);
+  }
 
   let stop = false;
   for (const [project, items] of byProject) {
@@ -133,7 +139,7 @@ async function processEvents(events, state) {
       let status = 0;
       let resp = {};
       try {
-        const res = await fetch(`${serverUrl()}/api/events`, {
+        const res = await fetch(`${server}/api/events`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',

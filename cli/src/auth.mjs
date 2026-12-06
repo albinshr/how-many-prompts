@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { KEYCHAIN_SERVICE as SVC, GITHUB_WEB, GITHUB_CLIENT_ID, file, ensureHome } from './paths.mjs';
+import { KEYCHAIN_SERVICE as SVC, GITHUB_WEB, GITHUB_CLIENT_ID, file, ensureHome, insecureHttpUrl } from './paths.mjs';
 
 const HOST = 'github';
 const storeScript = secret =>
@@ -33,6 +33,7 @@ function powershell(script, input) {
 function setTokenFile(secret) {
   ensureHome();
   fs.writeFileSync(tokenFile(), secret, { mode: 0o600 });
+  fs.chmodSync(tokenFile(), 0o600);
 }
 
 function getTokenFile() {
@@ -107,6 +108,7 @@ export function deleteToken() {
 
 async function refreshGithub(saved) {
   if (!saved.refresh_token) return null;
+  if (insecureHttpUrl(GITHUB_WEB)) return null;
   let res;
   try {
     res = await fetch(`${GITHUB_WEB}/login/oauth/access_token`, {

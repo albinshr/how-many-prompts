@@ -21,7 +21,7 @@ The server listens on http://localhost:8787. Try these pages:
 
 - `/github/OWNER/REPO.svg` for the badge (`?style=flat-square` or `?style=for-the-badge` for the other styles)
 - `/github/OWNER/REPO` for the project page
-- `/leaderboards/projects` and `/leaderboards/agents` for the leaderboards (`?window=7d`, `?window=30d` or `?window=all`)
+- `/leaderboards/projects`, `/leaderboards/users` and `/leaderboards/agents` for the leaderboards (`?window=7d`, `?window=30d` or `?window=all`)
 - `/github/torvalds/linux.svg` for the "not tracked" badge
 
 ## Try the CLI against the local server
@@ -87,7 +87,7 @@ These commands use a scratch data folder so your real `~/.how-many-prompts` stay
    npx wrangler d1 migrations apply hmp --remote
    ```
 
-5. Add a dedicated public-read GitHub token as the `GITHUB_TOKEN` secret, then configure the ingest rate-limiting rule. Exact limits and cost notes are in `OPERATIONS.md`.
+5. Add a dedicated public-read GitHub token as the `GITHUB_TOKEN` secret, then configure the required WAF rate-limiting rules. Exact limits and cost notes are in `OPERATIONS.md`.
 
    ```bash
    npx wrangler secret put GITHUB_TOKEN
@@ -145,5 +145,7 @@ Version 1 supports public GitHub repositories. The device-flow sign-in intention
 | `HMP_SERVER` | `https://howmanyprompts.dev` | Server for uploads, saved at install |
 | `HMP_GITHUB_CLIENT_ID` | empty | GitHub OAuth App client ID for `hmp login` |
 | `HMP_ALLOW_GH_CLI_TOKEN` | unset | Development-only opt-in to use the broader `gh auth token` fallback |
+| `HMP_ALLOW_INSECURE_HTTP` | unset | Opt-in to non-loopback plaintext HTTP endpoints; use only on a trusted private network |
 | `HMP_KEYCHAIN_SERVICE` | `how-many-prompts` | OS credential entry name; use a separate value in tests |
 | `HMP_NO_SYNC` | unset | Set to `1` to stop automatic background uploads while debugging |
+| `HMP_NO_BROWSER` | unset | Set to `1` to print the GitHub sign-in URL without opening a browser |

@@ -10,7 +10,12 @@ const TS_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2
 const MAX_EVENT_BODY = 100_000;
 const MAX_PROJECTS_PER_BATCH = 5;
 const USER_DAILY_EVENT_LIMIT = 2000;
+const GLOBAL_DAILY_EVENT_LIMIT = 250_000;
+const GLOBAL_USAGE_USER = '*';
+const USER_LOOKUP_BATCH = 10;
 const SEEN_RETENTION_MS = 90 * DAY_MS;
+const SEEN_PRUNE_BATCH = 1000;
+const SEEN_PRUNE_MAX_BATCHES = 100;
 const CACHE_RETENTION_MS = DAY_MS;
 
 const BASE_SECURITY_HEADERS = {
@@ -29,6 +34,7 @@ const SVG_SECURITY_HEADERS = {
 const JSON_SECURITY_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'no-referrer',
+  'Cache-Control': 'no-store',
 };
 
 const BADGE_STYLES = new Set(['flat', 'flat-square', 'for-the-badge']);
@@ -43,8 +49,10 @@ function cacheKey(url, params = []) {
 }
 
 function themeMode(request) {
-  const cookies = request.headers.get('Cookie') ?? '';
-  return cookies.split(';').some(part => part.trim() === 'hmp_theme=dark') ? 'dark' : 'light';
+  const cookies = (request.headers.get('Cookie') ?? '').split(';').map(part => part.trim());
+  if (cookies.includes('hmp_theme=dark')) return 'dark';
+  if (cookies.includes('hmp_theme=light')) return 'light';
+  return 'system';
 }
 
 function themeRedirect(request) {
@@ -69,6 +77,12 @@ export async function pruneStorage(env, now = Date.now()) {
     env.DB.prepare('DELETE FROM access WHERE checked_at < ?').bind(now - CACHE_RETENTION_MS),
     env.DB.prepare('DELETE FROM ingest_usage WHERE day < ?').bind(new Date(now).toISOString().slice(0, 10)),
   ]);
+  for (let batch = 0; batch < SEEN_PRUNE_MAX_BATCHES; batch++) {
+    const result = await env.DB.prepare(
+      'DELETE FROM seen WHERE turn_id IN (SELECT turn_id FROM seen WHERE created_at < ? LIMIT ?)',
+    ).bind(now - SEEN_RETENTION_MS, SEEN_PRUNE_BATCH).run();
+    if (result.meta.changes < SEEN_PRUNE_BATCH) break;
+  }
 }
 
 export default {
@@ -83,7 +97,7 @@ export default {
         const target = new URL('/leaderboards/projects', url);
         target.search = url.search;
         res = Response.redirect(target.toString(), 308);
-      } else if (url.pathname === '/leaderboards/projects' || url.pathname === '/leaderboards/agents') {
+      } else if (url.pathname === '/leaderboards/projects' || url.pathname === '/leaderboards/users' || url.pathname === '/leaderboards/agents') {
         res = await getLeaderboard(url, request, env, ctx);
       } else if (url.pathname.endsWith('.svg')) res = await getBadge(url, request, env, ctx);
       else res = await getPage(url, env, request);
@@ -121,7 +135,7 @@ async function getHome(request, env, ctx) {
     + `<div class="step"><h3>Prompt normally</h3><p>Supported agents send only count metadata. Prompt text stays local.</p></div>`
     + `<div class="step"><h3>Watch counts grow</h3><p>The badge, project page, and leaderboards update automatically.</p></div></div></section>`
     + `<section class="section"><div class="section-head"><h2>Top projects</h2><a href="/leaderboards/projects">Full project leaderboard</a></div>${renderProjectRows(topProjects)}</section>`
-    + `<section class="section"><h2>Privacy</h2><p>Prompt text never leaves your machine. The event sent here contains only the agent name, project id, timestamp and a one-way turn hash. GitHub tokens are used to verify identity and push access, and are never stored.</p>`
+    + `<section class="section"><h2>Privacy</h2><p>Prompt text never leaves your machine. The event sent here contains only the agent name, project id, timestamp and a one-way turn hash. GitHub tokens are used to verify identity and push access, and are never stored. The users leaderboard shows GitHub usernames.</p>`
     + `<p><a href="https://github.com/albinshr/how-many-prompts">Source and documentation</a></p></section>`;
   const res = new Response(shell('how many prompts?', body, request), {
     headers: {
@@ -272,8 +286,8 @@ h2{font-size:24px}
 table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
 td{padding:14px 12px 14px 0;border-top:1px solid var(--line);vertical-align:middle}td:last-child{padding-right:0}
 .board tr:first-child td{border-top:0}
-.board td:nth-child(2){overflow-wrap:anywhere}
-.board a{font-weight:650;text-decoration:underline;text-decoration-color:var(--line);text-underline-offset:3px}
+.board td:nth-child(2){overflow-wrap:anywhere;font-weight:650}
+.board a{text-decoration:underline;text-decoration-color:var(--line);text-underline-offset:3px}
 .board a:hover{text-decoration-color:var(--accent)}
 .rank{width:2rem;color:var(--accent);font:700 14px/1.4 var(--mono)}
 .count{text-align:right;font-family:var(--mono);font-weight:700}
@@ -294,8 +308,14 @@ td{padding:14px 12px 14px 0;border-top:1px solid var(--line);vertical-align:midd
 footer{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:28px 0 0;color:var(--muted);font-size:14px}
 code{font-family:var(--mono)}
 footer span{min-width:0}
-.theme-link{display:inline-flex;flex:none;align-items:center;justify-content:center;width:44px;height:44px;margin:-11px -12px -11px 0;color:var(--muted);text-decoration:none}
+.theme-link{display:inline-flex;flex:none;align-items:center;justify-content:center;width:44px;height:44px;color:var(--muted);text-decoration:none}
 .theme-icon{width:19px;height:19px}
+.theme-link.theme-when-dark{display:none}
+@media (prefers-color-scheme:dark){
+:root:not([data-theme]){color-scheme:dark;--paper:#14131A;--surface:#1B1A21;--ink:#F4F3EE;--muted:#A8A5B4;--line:#37343F;--accent:#9A82FF}
+.theme-link.theme-when-light{display:none}
+.theme-link.theme-when-dark{display:inline-flex}
+}
 @media (max-width:760px){
 .site-shell{padding:0 18px 40px}
 .site-nav{gap:12px}
@@ -307,10 +327,11 @@ footer span{min-width:0}
 .steps{grid-template-columns:1fr}
 .bar-cell{display:none}
 }
-@media (max-width:380px){
+@media (max-width:420px){
 .site-nav{min-height:0;flex-wrap:wrap;row-gap:0;padding:10px 0}
-.site-nav nav{flex-basis:100%;margin-left:-7px}
+.site-nav nav{flex:none;flex-basis:100%;margin-left:-7px}
 .site-nav nav a{min-height:36px}
+.site-nav nav .theme-link{margin-left:auto}
 }`;
 
 function chartSvg(days) {
@@ -328,15 +349,18 @@ function chartSvg(days) {
 
 function shell(title, body, request) {
   const theme = themeMode(request);
-  const next = theme === 'dark' ? 'light' : 'dark';
   const url = new URL(request.url);
   const back = encodeURIComponent(url.pathname + url.search);
-  const icon = next === 'dark'
+  const iconFor = next => next === 'dark'
     ? '<svg class="theme-icon theme-icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8Z"/></svg>'
     : '<svg class="theme-icon theme-icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>';
-  const themeLink = `<a class="theme-link" href="/theme/${next}?back=${back}" aria-label="Switch to ${next} mode">${icon}</a>`;
-  const nav = `<header class="site-nav"><a class="brand" href="/">how many prompts?</a><nav aria-label="Primary"><a href="/leaderboards/projects">Projects</a><a href="/leaderboards/agents">Agents</a></nav></header>`;
-  return `<!doctype html><html lang="en" data-theme="${theme}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="Count the AI prompts behind public GitHub projects."><title>${esc(title)}</title><style>${PAGE_CSS}</style></head><body><div class="site-shell">${nav}<main>${body}</main><footer><span>Add yours: <code>npx how-many-prompts</code></span>${themeLink}</footer></div></body></html>`;
+  const linkFor = (next, className = '') => `<a class="theme-link${className}" href="/theme/${next}?back=${back}" aria-label="Switch to ${next} mode">${iconFor(next)}</a>`;
+  const themeLinks = theme === 'system'
+    ? linkFor('dark', ' theme-when-light') + linkFor('light', ' theme-when-dark')
+    : linkFor(theme === 'dark' ? 'light' : 'dark');
+  const themeAttr = theme === 'system' ? '' : ` data-theme="${theme}"`;
+  const nav = `<header class="site-nav"><a class="brand" href="/">how many prompts?</a><nav aria-label="Primary"><a href="/leaderboards/projects">Projects</a><a href="/leaderboards/users">Users</a><a href="/leaderboards/agents">Agents</a>${themeLinks}</nav></header>`;
+  return `<!doctype html><html lang="en"${themeAttr}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="Count the AI prompts behind public GitHub projects."><title>${esc(title)}</title><style>${PAGE_CSS}</style></head><body><div class="site-shell">${nav}<main>${body}</main><footer><span>Add yours: <code>npx how-many-prompts</code></span></footer></div></body></html>`;
 }
 
 // ---- Leaderboards ----------------------------------------------------------
@@ -387,30 +411,86 @@ async function agentLeaderboard(env, key) {
   return results;
 }
 
+async function userLeaderboard(env, key) {
+  const win = WINDOWS.get(key);
+  const time = win.days ? 'AND c.day >= ?' : '';
+  const stmt = env.DB.prepare(
+    `SELECT c.user, u.id AS user_row, u.login, SUM(c.n) n
+     FROM counts c
+     JOIN projects p ON p.id = c.project
+     LEFT JOIN users u ON u.id = c.user
+     WHERE p.name IS NOT NULL ${time}
+     GROUP BY c.user HAVING SUM(c.n) > 0
+     ORDER BY n DESC, c.user ASC LIMIT 100`,
+  );
+  const { results } = await (win.days ? stmt.bind(cutoffFor(win.days)) : stmt).all();
+  const missing = results.filter(r => r.user_row == null).slice(0, USER_LOOKUP_BATCH);
+  if (!missing.length) return results;
+
+  const resolved = new Map();
+  await Promise.all(missing.map(async row => {
+    const login = await resolveUserLogin(row.user, env);
+    if (login) resolved.set(row.user, login);
+  }));
+  for (const row of results) {
+    if (resolved.has(row.user)) row.login = resolved.get(row.user);
+  }
+  return results;
+}
+
+async function resolveUserLogin(user, env) {
+  const match = user.match(PROJECT_RE);
+  if (!match) return null;
+  const headers = { 'User-Agent': 'how-many-prompts', Accept: 'application/vnd.github+json' };
+  if (env.GITHUB_TOKEN) headers.Authorization = `Bearer ${env.GITHUB_TOKEN}`;
+  let res;
+  try {
+    res = await fetch(`https://api.github.com/user/${match[1]}`, { headers });
+  } catch {
+    return null;
+  }
+  if (res.status === 404) {
+    await env.DB.prepare('INSERT OR IGNORE INTO users(id,login) VALUES (?,NULL)').bind(user).run();
+    return null;
+  }
+  if (!res.ok) return null;
+  const body = await res.json();
+  if (!body.login) return null;
+  await env.DB.prepare(
+    'INSERT INTO users(id,login) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET login = excluded.login',
+  ).bind(user, body.login).run();
+  return body.login;
+}
+
 function projectHref(name) {
   return `/github/${String(name).split('/').map(encodeURIComponent).join('/')}`;
 }
 
-function renderProjectRows(rows) {
-  if (!rows.length) return '<p class="empty">No public projects tracked yet.</p>';
+function renderRankedRows(rows, emptyMessage, renderName) {
+  if (!rows.length) return `<p class="empty">${emptyMessage}</p>`;
   const body = rows.map((r, i) => `<tr><td class="rank">${i + 1}</td>`
-    + `<td><a href="${esc(projectHref(r.name))}">${esc(r.name)}</a></td>`
+    + `<td>${renderName(r)}</td>`
     + `<td class="count">${r.n.toLocaleString('en-US')}</td></tr>`).join('');
   return `<table class="board"><tbody>${body}</tbody></table>`;
 }
 
+function renderProjectRows(rows) {
+  return renderRankedRows(rows, 'No public projects tracked yet.', r =>
+    `<a href="${esc(projectHref(r.name))}">${esc(r.name)}</a>`,
+  );
+}
+
 function renderAgentRows(rows) {
-  if (!rows.length) return '<p class="empty">No prompts counted yet.</p>';
-  const total = rows.reduce((sum, r) => sum + r.n, 0);
-  const body = rows.map((r, i) => {
-    const pct = Math.round(r.n / total * 100);
-    return `<tr><td class="rank">${i + 1}</td>`
-      + `<td class="agent-name">${esc(AGENT_NAMES[r.agent] ?? r.agent)}</td>`
-      + `<td class="count">${r.n.toLocaleString('en-US')}</td>`
-      + `<td class="share">${pct}%</td>`
-      + `<td class="bar-cell"><div class="bar" style="width:${pct}%"></div></td></tr>`;
-  }).join('');
-  return `<table class="board"><tbody>${body}</tbody></table>`;
+  return renderRankedRows(rows, 'No prompts counted yet.', r =>
+    esc(AGENT_NAMES[r.agent] ?? r.agent),
+  );
+}
+
+function renderUserRows(rows) {
+  return renderRankedRows(rows, 'No prompts counted yet.', r => r.login
+    ? `<a href="https://github.com/${encodeURIComponent(r.login)}">${esc(r.login)}</a>`
+    : esc(r.user),
+  );
 }
 
 function windowNav(current) {
@@ -423,18 +503,24 @@ function windowNav(current) {
 async function getLeaderboard(url, request, env, ctx) {
   const cache = caches.default;
   const agents = url.pathname === '/leaderboards/agents';
+  const users = url.pathname === '/leaderboards/users';
   const win = windowKey(url.searchParams.get('window') ?? '30d');
   const key = cacheKey(url, [['window', win], ['theme', themeMode(request)]]);
   const cached = await cache.match(key);
   if (cached) return cached;
 
-  const rows = agents ? await agentLeaderboard(env, win) : await projectLeaderboard(env, win);
-  const title = agents ? 'Agent leaderboard' : 'Top projects by prompts';
-  const note = agents
-    ? 'Aggregate counted prompts across tracked public GitHub repositories.'
-    : 'Public GitHub repositories ranked by counted prompts. Counts are self-reported by contributors with push access.';
+  const rows = users
+    ? await userLeaderboard(env, win)
+    : agents ? await agentLeaderboard(env, win) : await projectLeaderboard(env, win);
+  const title = users ? 'Users leaderboard' : agents ? 'Agents leaderboard' : 'Projects leaderboard';
+  const note = users
+    ? 'GitHub users ranked by counted prompts across tracked public repositories.'
+    : agents
+      ? 'Coding agents ranked by counted prompts across tracked public repositories.'
+      : 'Public GitHub repositories ranked by counted prompts.';
+  const board = users ? renderUserRows(rows) : agents ? renderAgentRows(rows) : renderProjectRows(rows);
   const body = `<section class="page-head"><h1>${title}</h1><p class="muted">${note}</p></section>`
-    + `<section class="section">${windowNav(win)}${agents ? renderAgentRows(rows) : renderProjectRows(rows)}</section>`;
+    + `<section class="section">${windowNav(win)}${board}</section>`;
   const res = new Response(shell(title, body, request), {
     headers: {
       'Content-Type': 'text/html; charset=utf-8',
@@ -626,17 +712,33 @@ function rateLimited(now) {
 }
 
 async function usageAtLimit(user, day, env) {
-  const row = await env.DB.prepare('SELECT n FROM ingest_usage WHERE user = ? AND day = ?')
-    .bind(user, day).first();
-  return (row?.n ?? 0) >= USER_DAILY_EVENT_LIMIT;
+  const rows = await env.DB.prepare('SELECT user, n FROM ingest_usage WHERE day = ? AND user IN (?,?)')
+    .bind(day, user, GLOBAL_USAGE_USER).all();
+  return rows.results.some(row => row.user === GLOBAL_USAGE_USER
+    ? row.n >= GLOBAL_DAILY_EVENT_LIMIT
+    : row.n >= USER_DAILY_EVENT_LIMIT);
 }
 
 async function reserveEvents(user, day, amount, env) {
   if (!amount) return true;
-  const result = await env.DB.prepare(
-    'INSERT INTO ingest_usage(user,day,n) VALUES (?,?,?) ON CONFLICT(user,day) DO UPDATE SET n = n + excluded.n WHERE ingest_usage.n + excluded.n <= ?',
-  ).bind(user, day, amount, USER_DAILY_EVENT_LIMIT).run();
-  return result.meta.changes === 1;
+  const sql = 'INSERT INTO ingest_usage(user,day,n) VALUES (?,?,?) ON CONFLICT(user,day) DO UPDATE SET n = n + excluded.n WHERE ingest_usage.n + excluded.n <= ?';
+  const [userResult, globalResult] = await env.DB.batch([
+    env.DB.prepare(sql).bind(user, day, amount, USER_DAILY_EVENT_LIMIT),
+    env.DB.prepare(sql).bind(GLOBAL_USAGE_USER, day, amount, GLOBAL_DAILY_EVENT_LIMIT),
+  ]);
+  const userOk = userResult.meta.changes === 1;
+  const globalOk = globalResult.meta.changes === 1;
+  if (userOk && globalOk) return true;
+  const refundSql = 'UPDATE ingest_usage SET n = MAX(0, n - ?) WHERE user = ? AND day = ?';
+  const refunds = [];
+  if (userOk) refunds.push(env.DB.prepare(refundSql).bind(amount, user, day));
+  if (globalOk) refunds.push(env.DB.prepare(refundSql).bind(amount, GLOBAL_USAGE_USER, day));
+  if (refunds.length) {
+    refunds.push(env.DB.prepare('DELETE FROM ingest_usage WHERE day = ? AND user IN (?,?) AND n = 0')
+      .bind(day, user, GLOBAL_USAGE_USER));
+    await env.DB.batch(refunds);
+  }
+  return false;
 }
 
 async function sha256hex(text) {
@@ -661,9 +763,17 @@ async function identifyUser(hash, token, env, now) {
   if (!res.ok) return 'host_error';
   const me = await res.json();
   const user = `github:${me.id}`;
-  await env.DB.prepare(
-    'INSERT INTO tokens(hash,user,checked_at) VALUES (?,?,?) ON CONFLICT(hash) DO UPDATE SET user = excluded.user, checked_at = excluded.checked_at',
-  ).bind(hash, user, now).run();
+  const writes = [
+    env.DB.prepare(
+      'INSERT INTO tokens(hash,user,checked_at) VALUES (?,?,?) ON CONFLICT(hash) DO UPDATE SET user = excluded.user, checked_at = excluded.checked_at',
+    ).bind(hash, user, now),
+  ];
+  if (me.login) {
+    writes.push(env.DB.prepare(
+      'INSERT INTO users(id,login) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET login = excluded.login',
+    ).bind(user, me.login));
+  }
+  await env.DB.batch(writes);
   return user;
 }
 

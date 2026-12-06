@@ -7,7 +7,7 @@ import { getToken, setToken, deleteToken } from './auth.mjs';
 import { installHooks, uninstallHooks } from './install.mjs';
 import { backfill } from './backfill.mjs';
 import { HOME, file, ensureHome, serverUrl, readJson, writeJson,
-  GITHUB_API, GITHUB_WEB, GITHUB_CLIENT_ID, DEVICE_POLL_MS,
+  GITHUB_API, GITHUB_WEB, GITHUB_CLIENT_ID, DEVICE_POLL_MS, insecureHttpUrl, NO_BROWSER,
 } from './paths.mjs';
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -28,6 +28,7 @@ function ghCliToken() {
 }
 
 function openBrowser(url) {
+  if (NO_BROWSER) return;
   if (process.platform === 'win32') {
     try { spawn('cmd.exe', ['/c', 'start', '', url], { stdio: 'ignore' }).unref(); } catch {}
     return;
@@ -72,6 +73,9 @@ async function deviceLogin() {
 async function login({ soft = false } = {}) {
   try {
     ensureHome();
+    if (insecureHttpUrl(GITHUB_WEB) || insecureHttpUrl(GITHUB_API)) {
+      throw new Error('Refusing to use insecure HTTP for GitHub credential traffic. Use HTTPS, or set HMP_ALLOW_INSECURE_HTTP=1 for a trusted private network.');
+    }
     if (process.env.HMP_SERVER) {
       writeJson('config.json', { ...readJson('config.json', {}), server: process.env.HMP_SERVER });
     }

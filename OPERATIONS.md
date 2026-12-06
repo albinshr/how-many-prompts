@@ -6,10 +6,11 @@ Cost and limit notes as of 2026-12-05. Recheck the Cloudflare and GitHub pricing
 
 - Domain: normally about $10 to $15 per year for a `.dev`, depending on the registrar.
 - Workers Paid: $5 per month minimum. Treat this as the production baseline.
+- Production Workers spend controls: email warning at $10 of variable Workers spend and hard usage block at $25. These cover Workers only, not D1. A separate account-wide budget alert emails at $25 of usage-based spend across all products, including D1. A usage block takes the service down until the limit is raised or the billing period ends; that is the deliberate cost-versus-availability tradeoff.
 - npm and a public GitHub repository: no charge.
 - GitHub API: no direct charge, but rate limits apply.
 
-Workers Free can run a small trial. Its daily limits make a public launch fragile: 100,000 Worker requests per day, 5 million D1 rows read per day, 100,000 D1 rows written per day, and a 500 MB per-database limit.
+Workers Free can run a small trial. Its daily limits make a public launch fragile: 100,000 Worker requests per day, 5 million D1 rows read per day, 100,000 D1 rows written per day, and a 500 MB per-database limit. As of 2026-12-05 production is still on Workers Free; upgrade before launch. The desired 100 ms Worker CPU limit is intentionally not deployed yet because Cloudflare rejects custom CPU limits on the Free plan.
 
 ## Cloudflare usage costs
 
@@ -17,7 +18,7 @@ Workers Paid includes 10 million requests and 30 million CPU-ms per month. Extra
 
 D1 Paid includes 25 billion rows read, 50 million rows written, and 5 GB stored per month. Extra usage is $0.001 per million rows read, $1 per million rows written, and $0.75 per GB-month. A paid database can grow to 10 GB.
 
-A newly counted prompt writes about 4 rows over its lifetime: count, project total, dedupe hash, and later dedupe deletion. Auth cache, rate-limit, and batch rows add a small amount. At one million counted prompts per month, write volume is roughly 4 million rows per month, still inside the paid allowance. The same volume averages about 133,000 written rows per day, above the free-plan daily cap.
+Use 6 to 8 billed D1 write rows per newly counted prompt as the launch planning range. This covers the count update, project total update, dedupe row and index, later dedupe deletion and index, plus amortized auth/access/rate-limit writes. D1 bills index writes too. At one million counted prompts per month, plan for roughly 7 million written rows per month, still inside the paid allowance. The same volume averages about 233,000 written rows per day, above the free-plan daily cap.
 
 Page and badge traffic usually decides Worker request volume; prompt count decides database writes. Example: 20 million total HTTP requests in a month costs the $5 base plus about $3 for the 10 million requests above the paid allowance, before any D1 overage.
 
@@ -38,25 +39,29 @@ npx wrangler secret put GITHUB_TOKEN
 
 - POST bodies over 100 KB are rejected.
 - One upload can contain at most 200 events and 5 projects. The official CLI sends at most 10 events per request so normal uploads fit the Workers Free D1 statement limit.
-- A contributor can submit at most 2,000 valid event attempts per UTC day. Events over the cap receive 429 and remain in the local queue for a later retry.
+- A contributor can submit at most 2,000 valid event attempts per UTC day. The service also accepts at most 250,000 valid event attempts globally per UTC day. Events over either cap receive 429 and remain in the local queue for a later retry.
 - Badge and leaderboard cache keys ignore junk query parameters, so `?nocache=` or cache-busting junk cannot multiply origin work.
 - GitHub repository-ID lookups are edge-cached for 1 hour when found and 5 minutes when missing. Project pages themselves remain uncached.
 - Push-access and identity checks are cached for 24 hours and then revalidated.
 - Tokens are never stored raw. Only SHA-256 token hashes are stored, and those rows are pruned after 24 hours.
-- Dedupe hashes are pruned after 90 days. Rate-limit rows are pruned after their UTC day.
+- Dedupe hashes are pruned after 90 days. Rate-limit rows are pruned after their UTC day. Large dedupe pruning runs in bounded batches so one cron invocation does not attempt an unbounded delete.
+
+The 250,000/day global cap is the cost circuit breaker. Sustained at that level, ingest is about 7.5 million events per month before batching, roughly 52.5 million planned D1 write rows per month, and about 5.5 GB of 90-day dedupe rows. That is intentionally near the paid included allowances and far below the 10 GB hard database cap.
 
 Counts are still self-reported. Push access stops random outsiders, but a maintainer can fabricate valid-looking events. Treat counts and leaderboards as approximate signals, not proof of work.
 
-## Recommended Cloudflare rule
+## Required Cloudflare rules
 
-Add one WAF rate-limiting rule for ingest:
+The production Free zone has one combined rate-limiting rule, because Free zones include only one rate-limiting rule:
 
-- Expression: `(http.request.uri.path eq "/api/events" and http.request.method eq "POST")`
-- Characteristic: IP
+- Expression: `(http.request.uri.path eq "/api/events") or (starts_with(http.request.uri.path, "/github/") and ends_with(http.request.uri.path, ".svg"))`
+- Characteristics: `cf.colo.id` plus IP (`cf.colo.id` is mandatory in the API)
 - Threshold: 50 requests per 10 seconds
 - Action: Block for 10 seconds
 
-This is a starting point. Backfills can hit it and will retry later without losing events. Tune it after real traffic exists.
+Invalid bearer tokens are not cached, so the ingest half of this rule is what stops repeated bad-token posts from fanning out to GitHub. The badge half limits unknown-repository lookup bursts. Backfills can hit the ingest rule and will retry later without losing events.
+
+If the zone is upgraded to a plan with multiple rules, split this into separate ingest and badge rules. A better badge rule would allow about 100 requests per minute per IP with a longer mitigation timeout.
 
 ## Scaling watchpoints
 

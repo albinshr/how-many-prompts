@@ -40,7 +40,7 @@ hmp version    print the CLI version
 
 ## What leaves your machine
 
-Only the agent name, project id, timestamp and a one-way turn hash are uploaded. The prompt text is never uploaded. Your GitHub token is used to verify your identity and push access. The server never stores the raw token, only a SHA-256 hash of it.
+Only the agent name, project id, timestamp and a one-way turn hash are uploaded. The prompt text is never uploaded. Your GitHub username may appear on the public users leaderboard. Your GitHub token is used to verify your identity and push access. The server never stores the raw token, only a SHA-256 hash of it.
 
 Tokens are stored in macOS Keychain, Linux Secret Service when available, Windows DPAPI, or a user-only `0600` fallback file on Linux systems without Secret Service.
 

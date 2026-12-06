@@ -15,9 +15,12 @@ const mock = (path, status, body, times = 1) =>
 const addProject = (id, name, nameLc, total) =>
   env.DB.prepare('INSERT INTO projects(id,name,name_lc,total,updated_at) VALUES (?,?,?,?,?)')
     .bind(id, name, nameLc, total, Date.now()).run();
-const addCount = (project, day, agent, n) =>
+const addCount = (project, day, agent, n, user = 'github:1') =>
   env.DB.prepare('INSERT INTO counts(project,day,agent,user,n) VALUES (?,?,?,?,?)')
-    .bind(project, day, agent, 'github:1', n).run();
+    .bind(project, day, agent, user, n).run();
+const addUser = (id, login) =>
+  env.DB.prepare('INSERT INTO users(id,login) VALUES (?,?)')
+    .bind(id, login).run();
 
 const day = offset => new Date(Date.now() - offset * 86400000).toISOString().slice(0, 10);
 
@@ -25,6 +28,7 @@ beforeEach(async () => {
   await env.DB.batch([
     env.DB.prepare('DELETE FROM counts'),
     env.DB.prepare('DELETE FROM projects'),
+    env.DB.prepare('DELETE FROM users'),
   ]);
 });
 
@@ -116,7 +120,7 @@ describe('leaderboards', () => {
     expect(res.status).toBe(200);
     expect(res.headers.get('Content-Type')).toBe('text/html; charset=utf-8');
     const html = await res.text();
-    expect(html).toContain('<title>Top projects by prompts</title>');
+    expect(html).toContain('<title>Projects leaderboard</title>');
     expect(html).toContain('aria-current="page">30 days</a>');
     const newer = html.indexOf('o/leader-new');
     const older = html.indexOf('o/leader-old');
@@ -163,7 +167,7 @@ describe('leaderboards', () => {
     const res = await get('/leaderboards/agents');
     expect(res.status).toBe(200);
     const html = await res.text();
-    expect(html).toContain('<title>Agent leaderboard</title>');
+    expect(html).toContain('<title>Agents leaderboard</title>');
     const codex = html.indexOf('Codex');
     const gemini = html.indexOf('Gemini CLI');
     expect(codex).toBeGreaterThan(-1);
@@ -171,6 +175,59 @@ describe('leaderboards', () => {
     expect(codex).toBeLessThan(gemini);
     expect(html).toContain('100,000');
     expect(html).toContain('50,000');
+  });
+
+  it('users rank by aggregate prompts and link to GitHub profiles', async () => {
+    await addProject('github:9141', 'o/user-board', 'github:o/user-board', 100);
+    await addUser('github:1', 'alice');
+    await addUser('github:2', 'bob');
+    await addCount('github:9141', day(0), 'codex', 70, 'github:1');
+    await addCount('github:9141', day(0), 'gemini', 30, 'github:2');
+
+    const res = await get('/leaderboards/users?window=all');
+    expect(res.status).toBe(200);
+    const html = await res.text();
+    expect(html).toContain('<title>Users leaderboard</title>');
+    expect(html).toContain('href="/leaderboards/users"');
+    expect(html).toContain('href="https://github.com/alice"');
+    expect(html).toContain('href="https://github.com/bob"');
+    const alice = html.indexOf('alice');
+    const bob = html.indexOf('bob');
+    expect(alice).toBeGreaterThan(-1);
+    expect(bob).toBeGreaterThan(-1);
+    expect(alice).toBeLessThan(bob);
+    expect(html).toContain('70');
+    expect(html).toContain('30');
+  });
+
+  it('users leaderboard resolves old numeric ids to GitHub logins', async () => {
+    await addProject('github:9151', 'o/user-resolve', 'github:o/user-resolve', 8);
+    await addCount('github:9151', day(0), 'codex', 8, 'github:44');
+    await mock('/user/44', 200, { id: 44, login: 'resolved-user' });
+
+    const res = await get('/leaderboards/users?window=7d');
+    expect(res.status).toBe(200);
+    const html = await res.text();
+    expect(html).toContain('resolved-user');
+    expect(html).toContain('href="https://github.com/resolved-user"');
+    const stored = await env.DB.prepare('SELECT login FROM users WHERE id = ?').bind('github:44').first();
+    expect(stored.login).toBe('resolved-user');
+  });
+
+  it('uses the same minimal row structure on every leaderboard', async () => {
+    await addProject('github:9161', 'o/shared-board', 'github:o/shared-board', 6);
+    await addUser('github:1', 'alice');
+    await addCount('github:9161', day(0), 'codex', 6, 'github:1');
+
+    for (const path of ['/leaderboards/projects', '/leaderboards/users', '/leaderboards/agents']) {
+      const res = await get(path);
+      const html = await res.text();
+      const row = html.match(/<tr>.*?<\/tr>/)?.[0] ?? '';
+      expect(row).toContain('<td class="rank">1</td>');
+      expect((row.match(/<td/g) ?? []).length).toBe(3);
+      expect(html).not.toContain('<td class="share"');
+      expect(html).not.toContain('<td class="bar-cell"');
+    }
   });
 
   it('leaderboards index redirects to projects and unknown windows use 30 days', async () => {
@@ -185,17 +242,26 @@ describe('leaderboards', () => {
 });
 
 describe('home and HEAD', () => {
-  it('light is default and the dark preference round-trips without scripts', async () => {
+  it('follows the OS theme by default and manual preferences round-trip without scripts', async () => {
     await addProject('github:8897', 'o/theme', 'github:o/theme', 1);
     await addCount('github:8897', day(0), 'devin', 1);
-    const light = await get('/github/o/theme');
-    const lightHtml = await light.text();
-    expect(lightHtml).toContain('<html lang="en" data-theme="light">');
-    expect(lightHtml).toContain('href="/theme/dark?back=%2Fgithub%2Fo%2Ftheme"');
-    expect(lightHtml).toContain('theme-icon-moon');
-    expect(lightHtml).toContain('aria-label="Switch to dark mode"');
-    expect(lightHtml).not.toContain('nav-theme');
-    expect(lightHtml).not.toContain('>Dark mode<');
+    const system = await get('/github/o/theme');
+    const systemHtml = await system.text();
+    expect(systemHtml).toContain('<html lang="en"><head>');
+    expect(systemHtml).toContain('@media (prefers-color-scheme:dark)');
+    expect(systemHtml).toContain(':root:not([data-theme])');
+    expect(systemHtml).toContain('href="/theme/dark?back=%2Fgithub%2Fo%2Ftheme"');
+    expect(systemHtml).toContain('href="/theme/light?back=%2Fgithub%2Fo%2Ftheme"');
+    expect(systemHtml).toContain('theme-icon-moon');
+    expect(systemHtml).toContain('theme-icon-sun');
+
+    const navStart = systemHtml.indexOf('<nav aria-label="Primary">');
+    const navEnd = systemHtml.indexOf('</nav>', navStart);
+    const nav = systemHtml.slice(navStart, navEnd);
+    expect(nav).toContain('theme-link theme-when-light');
+    expect(nav).toContain('theme-link theme-when-dark');
+    const footer = systemHtml.slice(systemHtml.indexOf('<footer>'), systemHtml.indexOf('</footer>'));
+    expect(footer).not.toContain('theme-link');
 
     const toggle = await SELF.fetch('https://x/theme/dark?back=%2Fleaderboards%2Fprojects%3Fwindow%3Dall', { redirect: 'manual' });
     expect(toggle.status).toBe(303);
@@ -211,7 +277,16 @@ describe('home and HEAD', () => {
     expect(darkHtml).toContain('href="/theme/light?back=%2Fgithub%2Fo%2Ftheme"');
     expect(darkHtml).toContain('theme-icon-sun');
     expect(darkHtml).toContain('aria-label="Switch to light mode"');
-    expect(darkHtml).not.toContain('>Light mode<');
+    expect(darkHtml).not.toContain('aria-label="Switch to dark mode"');
+
+    const lightToggle = await SELF.fetch('https://x/theme/light?back=%2Fgithub%2Fo%2Ftheme', { redirect: 'manual' });
+    expect(lightToggle.headers.get('Set-Cookie')).toContain('hmp_theme=light');
+    const light = await SELF.fetch('https://x/github/o/theme', { headers: { Cookie: 'hmp_theme=light' } });
+    const lightHtml = await light.text();
+    expect(lightHtml).toContain('<html lang="en" data-theme="light">');
+    expect(lightHtml).toContain('href="/theme/dark?back=%2Fgithub%2Fo%2Ftheme"');
+    expect(lightHtml).toContain('aria-label="Switch to dark mode"');
+    expect(lightHtml).not.toContain('aria-label="Switch to light mode"');
   });
 
   it('theme redirects only return to local paths', async () => {
@@ -230,6 +305,7 @@ describe('home and HEAD', () => {
     expect(html).toContain('Run it in a public GitHub repository. Paste the printed badge snippet into README.md once.');
     expect(html).toContain('Each prompt updates the count in the README badge');
     expect(html).toContain('Prompt text never leaves your machine');
+    expect(html).toContain('The users leaderboard shows GitHub usernames.');
     expect(html).toContain('public GitHub repositories');
     expect(html).toContain('Top projects');
     expect(html).toContain('o/home-top');

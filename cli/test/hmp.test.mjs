@@ -87,6 +87,7 @@ function tmpenv(extra = {}) {
     HMP_GITHUB_WEB: `http://127.0.0.1:${port}`,
     HMP_KEYCHAIN_SERVICE: SVC,
     HMP_DEVICE_POLL_MS: '1',
+    HMP_NO_BROWSER: '1',
     ...extra,
   };
 }
@@ -169,6 +170,19 @@ describe('track', () => {
     const r = await hmp(['track', '--agent', 'codex'], { env, input: '{}' });
     assert.equal(r.status, 0);
     assert.equal(r.stdout + r.stderr, '');
+  });
+
+  test('existing data directory is tightened to owner-only', async () => {
+    if (process.platform === 'win32') return;
+    const env = tmpenv({ HMP_NO_SYNC: '1' });
+    fs.mkdirSync(env.HMP_HOME, { recursive: true });
+    fs.chmodSync(env.HMP_HOME, 0o755);
+    const repo = mkRepo(env);
+    const r = await hmp(['track', '--agent', 'codex'], {
+      env, input: JSON.stringify({ turn_id: 'perm-1', cwd: repo }),
+    });
+    assert.equal(r.status, 0);
+    assert.equal(fs.statSync(env.HMP_HOME).mode & 0o777, 0o700);
   });
 });
 
@@ -278,6 +292,18 @@ describe('sync', () => {
     assert.equal(lines(path.join(env.HMP_HOME, 'held.jsonl')).length, 0);
     const r = await hmp(['status'], { env, cwd: repo });
     assert.ok(r.stdout.includes('not a public GitHub repository'), r.stdout);
+  });
+
+  test('plaintext non-loopback server is refused before credentials are sent', async () => {
+    const env = tmpenv({ HMP_SERVER: 'http://nonloopback.invalid' });
+    const repo = mkRepo(env);
+    repoResponses.set('o/pub', { status: 200, body: { id: 11, full_name: 'o/pub', private: false } });
+    tokenize(env);
+    seed(env, [qline(repo, 9)]);
+    const r = await hmp(['sync'], { env });
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(r.stdout.includes('insecure HTTP'), r.stdout);
+    assert.equal(lines(path.join(env.HMP_HOME, 'held.jsonl')).length, 1);
   });
 
   test('offline holds, next sync sends; 401 keeps + authError; 400 drops', async () => {
@@ -437,6 +463,12 @@ describe('login', () => {
     assert.equal(r.status, 1);
   });
 
+  test('plaintext non-loopback GitHub endpoints are refused', async () => {
+    const r = await hmp(['login'], { env: tmpenv({ HMP_GITHUB_API: 'http://nonloopback.invalid' }) });
+    assert.equal(r.status, 1);
+    assert.ok(r.stdout.includes('insecure HTTP'), r.stdout);
+  });
+
   test('no client id exits 1 with a message', async () => {
     const r = await hmp(['login', 'github'], { env: tmpenv({ HMP_GH_BIN: '/missing/gh' }) });
     assert.equal(r.status, 1);
@@ -476,6 +508,17 @@ describe('keychain', () => {
     const src = fs.readFileSync(fileURLToPath(new URL('../src/auth.mjs', import.meta.url)), 'utf8');
     assert.ok(src.includes("['-i']"));
     assert.ok(!/spawnSync\([^)]*\$\{?secret/.test(src));
+  });
+
+  test('linux fallback file is owner-only even when it already exists', async () => {
+    if (process.platform !== 'linux') return;
+    const env = tmpenv({ PATH: '/nonexistent' });
+    fs.mkdirSync(env.HMP_HOME, { recursive: true });
+    const tokenPath = path.join(env.HMP_HOME, `${SVC}-github.token`);
+    fs.writeFileSync(tokenPath, 'old');
+    fs.chmodSync(tokenPath, 0o644);
+    tokenize(env);
+    assert.equal(fs.statSync(tokenPath).mode & 0o777, 0o600);
   });
 });
 

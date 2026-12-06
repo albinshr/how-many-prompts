@@ -10,7 +10,7 @@ Requirements: Node 18 or newer, git, and macOS, Linux or Windows.
 npx how-many-prompts
 ```
 
-Version 1 supports public GitHub repositories. Private and non-GitHub repositories are not counted.
+Version 1 supports public GitHub repositories. Private and non-GitHub repositories are not counted. GitHub permission and visibility checks are cached for up to 24 hours.
 
 The installer signs you in with GitHub, adds a non-blocking hook to supported coding agents without overwriting existing hooks, backfills past prompts where transcripts are available, and prints the badge snippet for the current repository. Paste the badge into your README once.
 
@@ -31,6 +31,8 @@ hmp uninstall  remove only the hooks added by hmp
 hmp version    print the CLI version
 ```
 
-Only the agent name, project id, timestamp and a one-way turn hash are uploaded. Prompt text is never uploaded. Your GitHub token is used to verify identity and push access. The server never stores the raw token, only a SHA-256 hash of it.
+Only the agent name, project id, timestamp and a one-way turn hash are uploaded. Prompt text is never uploaded. Your GitHub username may appear on the public users leaderboard. Your GitHub token is used to verify identity and push access. The server never stores the raw token, only a SHA-256 hash of it.
+
+Tokens are stored in macOS Keychain, Linux Secret Service when available, Windows DPAPI, or a user-only `0600` fallback file on Linux systems without Secret Service.
 
 Documentation and source: <https://github.com/albinshr/how-many-prompts>

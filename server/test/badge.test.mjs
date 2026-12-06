@@ -47,12 +47,14 @@ describe('badges', () => {
   });
 
   it('badge shows the counted total (case-insensitive name)', async () => {
-    await mock('/user', 200, { id: 1 });
+    await mock('/user', 200, { id: 1, login: 'octocat' });
     await mock('/repositories/123', 200, {
       id: 123, full_name: 'Owner/Repo', private: false, permissions: { push: true },
     });
     const res = await post([ev(1), ev(2), ev(3)], { token: 't-ingest' });
     expect(await res.json()).toEqual({ counted: 3, duplicate: 0, denied: 0, invalid: 0 });
+    const storedUser = await env.DB.prepare('SELECT login FROM users WHERE id = ?').bind('github:1').first();
+    expect(storedUser.login).toBe('octocat');
 
     const badge = await get('/github/owner/repo.svg');
     expect(await badge.text()).toBe(countBadge(3));
@@ -158,6 +160,7 @@ describe('ingest validation', () => {
     expect(huge.status).toBe(413);
     expect(await huge.json()).toEqual({ error: 'body_too_large' });
     expect(huge.headers.get('X-Content-Type-Options')).toBe('nosniff');
+    expect(huge.headers.get('Cache-Control')).toBe('no-store');
   });
 });
 
@@ -198,6 +201,69 @@ describe('ingest abuse controls', () => {
 
     const unchecked = await post([ev(94, 'github:999')], { token: 't-cap' });
     expect(unchecked.status).toBe(429);
+  });
+
+  it('caps accepted events globally per UTC day', async () => {
+    const today = new Date().toISOString().slice(0, 10);
+    await env.DB.prepare(
+      'INSERT INTO ingest_usage(user,day,n) VALUES (?,?,?) ON CONFLICT(user,day) DO UPDATE SET n = excluded.n',
+    ).bind('*', today, 249998).run();
+    await mock('/user', 200, { id: 52 });
+    await mock('/repositories/132', 200, {
+      id: 132, full_name: 'Global/Cap', private: false, permissions: { push: true },
+    });
+
+    const first = await post([ev(301, 'github:132'), ev(302, 'github:132')], { token: 't-global-cap' });
+    expect(first.status).toBe(200);
+    expect(await first.json()).toEqual({ counted: 2, duplicate: 0, denied: 0, invalid: 0 });
+
+    const second = await post([ev(303, 'github:132')], { token: 't-global-cap' });
+    expect(second.status).toBe(429);
+    expect(await inSeen(tid(303))).toBeNull();
+    const globalUsage = await env.DB.prepare('SELECT n FROM ingest_usage WHERE user = ? AND day = ?')
+      .bind('*', today).first();
+    expect(globalUsage.n).toBe(250000);
+    await env.DB.prepare('UPDATE ingest_usage SET n = 0 WHERE user = ? AND day = ?').bind('*', today).run();
+  });
+
+  it('does not increment the other quota when one cap rejects a batch', async () => {
+    const today = new Date().toISOString().slice(0, 10);
+    const globalBefore = (await env.DB.prepare('SELECT n FROM ingest_usage WHERE user = ? AND day = ?')
+      .bind('*', today).first())?.n ?? 0;
+    await env.DB.prepare('INSERT INTO ingest_usage(user,day,n) VALUES (?,?,?)')
+      .bind('github:53', today, 1999).run();
+    await mock('/user', 200, { id: 53 });
+    await mock('/repositories/133', 200, {
+      id: 133, full_name: 'User/CapLeak', private: false, permissions: { push: true },
+    });
+
+    const userLimited = await post([ev(311, 'github:133'), ev(312, 'github:133')], { token: 't-user-cap-leak' });
+    expect(userLimited.status).toBe(429);
+    const userUsage = await env.DB.prepare('SELECT n FROM ingest_usage WHERE user = ? AND day = ?')
+      .bind('github:53', today).first();
+    const globalAfterUserLimit = await env.DB.prepare('SELECT n FROM ingest_usage WHERE user = ? AND day = ?')
+      .bind('*', today).first();
+    expect(userUsage.n).toBe(1999);
+    expect(globalAfterUserLimit?.n ?? 0).toBe(globalBefore);
+
+    await env.DB.prepare(
+      'INSERT INTO ingest_usage(user,day,n) VALUES (?,?,?) ON CONFLICT(user,day) DO UPDATE SET n = excluded.n',
+    ).bind('*', today, 249999).run();
+    await mock('/user', 200, { id: 54 });
+    await mock('/repositories/134', 200, {
+      id: 134, full_name: 'Global/CapLeak', private: false, permissions: { push: true },
+    });
+
+    const globalLimited = await post([ev(313, 'github:134'), ev(314, 'github:134')], { token: 't-global-cap-leak' });
+    expect(globalLimited.status).toBe(429);
+    const leakedUser = await env.DB.prepare('SELECT n FROM ingest_usage WHERE user = ? AND day = ?')
+      .bind('github:54', today).first();
+    const globalAfterGlobalLimit = await env.DB.prepare('SELECT n FROM ingest_usage WHERE user = ? AND day = ?')
+      .bind('*', today).first();
+    expect(leakedUser).toBeNull();
+    expect(globalAfterGlobalLimit.n).toBe(249999);
+    await env.DB.prepare('UPDATE ingest_usage SET n = ? WHERE user = ? AND day = ?')
+      .bind(globalBefore, '*', today).run();
   });
 });
 
@@ -275,9 +341,15 @@ describe('storage retention', () => {
       env.DB.prepare('INSERT INTO ingest_usage(user,day,n) VALUES (?,?,?)').bind('github:u', today, 20),
     ]);
 
+    await env.DB.prepare(
+      "WITH RECURSIVE seq(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM seq WHERE x < 1005) INSERT INTO seen(turn_id,created_at) SELECT 'bulk-' || x, ? FROM seq",
+    ).bind(staleSeen).run();
+
     await pruneStorage(env, now);
 
     const seen = await env.DB.prepare("SELECT turn_id FROM seen WHERE turn_id IN ('stale-seen','fresh-seen')").all();
+    const staleBulk = await env.DB.prepare("SELECT COUNT(*) AS n FROM seen WHERE turn_id LIKE 'bulk-%'").first();
+    expect(staleBulk.n).toBe(0);
     const tokens = await env.DB.prepare("SELECT hash FROM tokens WHERE hash IN ('stale-token','fresh-token')").all();
     const accessRows = await env.DB.prepare("SELECT project FROM access WHERE project IN ('github:stale','github:fresh')").all();
     const usage = await env.DB.prepare('SELECT day, n FROM ingest_usage WHERE user = ?').bind('github:u').all();

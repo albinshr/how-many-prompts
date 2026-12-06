@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { GITHUB_API, readJson, writeJson } from './paths.mjs';
+import { GITHUB_API, readJson, writeJson, insecureHttpUrl } from './paths.mjs';
 
 const CACHE_MS = 24 * 3600 * 1000;
 
@@ -55,6 +55,7 @@ export async function resolveProject(cwd) {
 }
 
 async function lookupGithub(path) {
+  if (insecureHttpUrl(GITHUB_API)) return null;
   try {
     const res = await fetch(`${GITHUB_API}/repos/${path}`, {
       headers: { 'User-Agent': 'how-many-prompts', Accept: 'application/vnd.github+json' },

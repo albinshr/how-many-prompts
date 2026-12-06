@@ -11,12 +11,23 @@ const DEFAULT_GITHUB_CLIENT_ID = '';
 export const GITHUB_CLIENT_ID = e.HMP_GITHUB_CLIENT_ID ?? DEFAULT_GITHUB_CLIENT_ID;
 export const KEYCHAIN_SERVICE = e.HMP_KEYCHAIN_SERVICE ?? 'how-many-prompts';
 export const NO_SYNC = e.HMP_NO_SYNC === '1';
+export const NO_BROWSER = e.HMP_NO_BROWSER === '1';
+export const ALLOW_INSECURE_HTTP = e.HMP_ALLOW_INSECURE_HTTP === '1';
 export const DEVICE_POLL_MS = e.HMP_DEVICE_POLL_MS ? Number(e.HMP_DEVICE_POLL_MS) : null;
 
 export const file = name => path.join(HOME, name);
 
 export function ensureHome() {
   fs.mkdirSync(HOME, { recursive: true, mode: 0o700 });
+  if (process.platform !== 'win32') fs.chmodSync(HOME, 0o700);
+}
+
+export function insecureHttpUrl(raw) {
+  let url;
+  try { url = new URL(raw); } catch { return false; }
+  const host = url.hostname.toLowerCase();
+  const loopback = host === 'localhost' || host === '[::1]' || host.startsWith('127.');
+  return url.protocol === 'http:' && !loopback && !ALLOW_INSECURE_HTTP;
 }
 
 export function serverUrl() {
