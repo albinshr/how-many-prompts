@@ -139,7 +139,7 @@ The website uses one restrained palette on the 60/30/10 rule: neutral paper for 
 | Ink (30%) | `#1E2028` | `#F4F3EE` |
 | Prompt violet (10%) | `#6E44FF` | `#9A82FF` |
 
-Light is the default. The Dark/Light link stores `hmp_theme` in a first-party cookie and the server renders `data-theme`; no JavaScript is required, so the pages keep `script-src 'none'`. Dark mode remaps the same three roles rather than introducing a second palette.
+Light is the default. The footer sun/moon icon stores `hmp_theme` in a first-party cookie and the server renders `data-theme`; no JavaScript is required, so the pages keep `script-src 'none'`. Dark mode remaps the same three roles rather than introducing a second palette.
 
 ## Leaderboards
 

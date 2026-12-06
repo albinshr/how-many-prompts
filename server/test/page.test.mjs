@@ -192,6 +192,10 @@ describe('home and HEAD', () => {
     const lightHtml = await light.text();
     expect(lightHtml).toContain('<html lang="en" data-theme="light">');
     expect(lightHtml).toContain('href="/theme/dark?back=%2Fgithub%2Fo%2Ftheme"');
+    expect(lightHtml).toContain('theme-icon-moon');
+    expect(lightHtml).toContain('aria-label="Switch to dark mode"');
+    expect(lightHtml).not.toContain('nav-theme');
+    expect(lightHtml).not.toContain('>Dark mode<');
 
     const toggle = await SELF.fetch('https://x/theme/dark?back=%2Fleaderboards%2Fprojects%3Fwindow%3Dall', { redirect: 'manual' });
     expect(toggle.status).toBe(303);
@@ -205,6 +209,9 @@ describe('home and HEAD', () => {
     const darkHtml = await dark.text();
     expect(darkHtml).toContain('<html lang="en" data-theme="dark">');
     expect(darkHtml).toContain('href="/theme/light?back=%2Fgithub%2Fo%2Ftheme"');
+    expect(darkHtml).toContain('theme-icon-sun');
+    expect(darkHtml).toContain('aria-label="Switch to light mode"');
+    expect(darkHtml).not.toContain('>Light mode<');
   });
 
   it('theme redirects only return to local paths', async () => {

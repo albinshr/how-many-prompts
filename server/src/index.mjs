@@ -291,7 +291,11 @@ td{padding:14px 12px 14px 0;border-top:1px solid var(--line);vertical-align:midd
 .total{margin:22px 0 0;font-size:clamp(44px,10vw,88px);font-weight:780;line-height:.95;letter-spacing:-.06em}
 .chart{display:block;width:100%;color:var(--muted)}
 .empty{padding:18px 0;color:var(--muted)}
-footer{display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px 24px;padding:28px 0 0;color:var(--muted);font-size:14px}code{font-family:var(--mono)}.footer-theme{display:none}
+footer{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:28px 0 0;color:var(--muted);font-size:14px}
+code{font-family:var(--mono)}
+footer span{min-width:0}
+.theme-link{display:inline-flex;flex:none;align-items:center;justify-content:center;width:44px;height:44px;margin:-11px -12px -11px 0;color:var(--muted);text-decoration:none}
+.theme-icon{width:19px;height:19px}
 @media (max-width:760px){
 .site-shell{padding:0 18px 40px}
 .site-nav{gap:12px}
@@ -302,8 +306,6 @@ footer{display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px 24px;pa
 .section-head{display:block}.section-head a{display:inline-block;margin-top:6px}
 .steps{grid-template-columns:1fr}
 .bar-cell{display:none}
-.site-nav .nav-theme{display:none}
-.footer-theme{display:inline}
 }
 @media (max-width:380px){
 .site-nav{min-height:0;flex-wrap:wrap;row-gap:0;padding:10px 0}
@@ -329,11 +331,11 @@ function shell(title, body, request) {
   const next = theme === 'dark' ? 'light' : 'dark';
   const url = new URL(request.url);
   const back = encodeURIComponent(url.pathname + url.search);
-  const shortLabel = next === 'dark' ? 'Dark' : 'Light';
-  const label = next === 'dark' ? 'Dark mode' : 'Light mode';
-  const themeLink = `<a class="theme-link footer-theme" href="/theme/${next}?back=${back}" aria-label="Switch to ${next} mode">${label}</a>`;
-  const navThemeLink = `<a class="theme-link nav-theme" href="/theme/${next}?back=${back}" aria-label="Switch to ${next} mode">${shortLabel}</a>`;
-  const nav = `<header class="site-nav"><a class="brand" href="/">how many prompts?</a><nav aria-label="Primary"><a href="/leaderboards/projects">Projects</a><a href="/leaderboards/agents">Agents</a>${navThemeLink}</nav></header>`;
+  const icon = next === 'dark'
+    ? '<svg class="theme-icon theme-icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8Z"/></svg>'
+    : '<svg class="theme-icon theme-icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>';
+  const themeLink = `<a class="theme-link" href="/theme/${next}?back=${back}" aria-label="Switch to ${next} mode">${icon}</a>`;
+  const nav = `<header class="site-nav"><a class="brand" href="/">how many prompts?</a><nav aria-label="Primary"><a href="/leaderboards/projects">Projects</a><a href="/leaderboards/agents">Agents</a></nav></header>`;
   return `<!doctype html><html lang="en" data-theme="${theme}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="Count the AI prompts behind public GitHub projects."><title>${esc(title)}</title><style>${PAGE_CSS}</style></head><body><div class="site-shell">${nav}<main>${body}</main><footer><span>Add yours: <code>npx how-many-prompts</code></span>${themeLink}</footer></div></body></html>`;
 }
 
