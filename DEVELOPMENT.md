@@ -146,6 +146,7 @@ Version 1 supports public GitHub repositories. The device-flow sign-in intention
 | `HMP_SERVER` | `https://howmanyprompts.dev` | Server for uploads, saved at install |
 | `HMP_GITHUB_CLIENT_ID` | empty | GitHub OAuth App client ID for `hmp login` |
 | `HMP_ALLOW_GH_CLI_TOKEN` | unset | Development-only opt-in to use the broader `gh auth token` fallback |
+| `HMP_ALLOW_FILE_TOKEN` | unset | Linux-only opt-in to store the token in a user-only plaintext fallback file when Secret Service is unavailable |
 | `HMP_ALLOW_INSECURE_HTTP` | unset | Opt-in to non-loopback plaintext HTTP endpoints; use only on a trusted private network |
 | `HMP_KEYCHAIN_SERVICE` | `how-many-prompts` | OS credential entry name; use a separate value in tests |
 | `HMP_NO_SYNC` | unset | Set to `1` to stop automatic background uploads while debugging |

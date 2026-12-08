@@ -80,7 +80,7 @@ Event sent to the server:
 
 - The server stores counts only: per project, agent and day. It does not store GitHub logins for display.
 - Private and non-GitHub repos are never sent.
-- The auth token uses native credential protection: macOS Keychain, Linux Secret Service, or Windows DPAPI. Linux systems without Secret Service fall back to a user-only `0600` file inside `~/.how-many-prompts`.
+- The auth token uses native credential protection: macOS Keychain, Linux Secret Service, or Windows DPAPI. Linux systems without Secret Service use a user-only `0600` file inside `~/.how-many-prompts` only when `HMP_ALLOW_FILE_TOKEN=1` is set.
 - An event counts only if the sender has push access to a public repo (checked through the host API, cached for 24 hours, so permission and visibility changes can take up to 24 hours to apply).
 - Counts are self-reported. Push access blocks random outsiders, but a maintainer can still fabricate events. Treat counts and leaderboards as approximate signals, not proof of work.
 - Work on a fork counts toward the fork.
@@ -88,7 +88,7 @@ Event sent to the server:
 ## Badge
 
 - An SVG from our server. The number is shortened (`1.2k`), and an untracked project gets a "not tracked" badge instead of a broken image.
-- The badge links to a project page with the exact total and splits by agent and user.
+- The badge links to a project page with the exact total and agent breakdown.
 
 ### Visual
 
@@ -154,12 +154,12 @@ The layout borrows scanning behavior from GitHub Trending while keeping the exis
 
 The homepage is a single-action install page. The agent prompt is primary, the direct `npx how-many-prompts` command is secondary, and the live count plus privacy note sit below as compact proof. It intentionally omits the footer and theme control to reduce choices; the OS theme still applies, and an existing theme cookie is still honored.
 
-Pages use a viewport-height shell. Long board and project rows scroll inside keyboard-focusable regions, so the document itself stays one page. Project pages stay sparse: repository title, badge and exact-count widgets, then breakdowns by agent and by user. They omit history charts, project ids, and footers.
+Pages use a viewport-height shell. Long board and project rows scroll inside keyboard-focusable regions, so the document itself stays one page. Project pages stay sparse: repository title, badge and exact-count widgets, then the agent breakdown. They omit history charts, project ids, and footers.
 
 ## Leaderboards
 
 - `/leaderboards/projects` ranks public GitHub projects by counted prompts. `/leaderboards/agents` ranks agents by aggregate counted prompts across those projects.
-- All three boards support `?window=7d`, `?window=30d` and `?window=all`; 30 days is the default.
+- Both boards support `?window=7d`, `?window=30d` and `?window=all`; 30 days is the default.
 - The projects board also supports `?q=text`, a case-insensitive substring search of up to 100 characters. The query is preserved when changing time windows.
 - The homepage is install-focused and does not repeat the project leaderboard.
 - Count rows do not carry user identities. GitHub identity is used only for sign-in, push-access verification and abuse limits.
@@ -168,8 +168,8 @@ Pages use a viewport-height shell. Long board and project rows scroll inside key
 
 Cloudflare Workers with D1, in `server/`.
 
-- Workers run as isolates, so there are no cold starts. A badge view is one Worker request answered from the edge cache (`max-age=60`); D1 is read only on a cache miss. Project pages use `no-store`, so they show the current count.
+- Workers run as isolates, so there are no cold starts. A badge view is one Worker request answered from the edge cache (`max-age=60`); D1 is read only on a cache miss. Tracked project pages use a five-second edge cache. Untracked project pages use `no-store`, so a new install can appear immediately.
 - Counters are atomic without Durable Objects. D1 runs all writes on one SQLite primary, and each upload is one `db.batch()` transaction: increment the count and total only if the `turn_id` is new, then record the `turn_id`.
 - The CLI uploads at most 10 events per request so a normal upload fits the Workers Free D1 statement limit. The server accepts up to 200 events and 5 projects per request for compatibility.
 - Ingest is capped at 2,000 valid event attempts per contributor per UTC day. A rate-limited client keeps its queue and retries later, so events are delayed rather than dropped.
-- The server never stores a host token. It keeps a hash of it mapped to the user id, plus push-access results, each for 24 hours. Hourly pruning deletes those rows after 24 hours, rate-limit rows after their UTC day, and dedupe hashes after 90 days.
+- The server never stores a host token. It keeps a hash of it mapped to the user id, plus push-access results, each for 24 hours. Invalid bearer-token hashes are kept for 30 minutes to prevent repeated GitHub fanout. Hourly pruning deletes expired rows, rate-limit rows after their UTC day, and dedupe hashes after 90 days.

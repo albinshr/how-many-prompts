@@ -24,7 +24,7 @@ The installer signs you in with GitHub, adds a non-blocking hook to supported co
 
 Use your coding agent as usual. Each prompt you type updates the count in the README badge. Click the badge to see the exact count and agent breakdown on the website.
 
-The badge image is cached briefly, so a new prompt can take a minute to appear in the README. The project page is not cached.
+The badge image is cached for up to one minute, and GitHub's image proxy can add another cache layer. Project pages are cached for up to five seconds.
 
 ## Website
 

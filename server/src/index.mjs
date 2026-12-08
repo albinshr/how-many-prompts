@@ -18,6 +18,7 @@ const SEEN_RETENTION_MS = 90 * DAY_MS;
 const SEEN_PRUNE_BATCH = 1000;
 const SEEN_PRUNE_MAX_BATCHES = 100;
 const CACHE_RETENTION_MS = DAY_MS;
+const INVALID_TOKEN_CACHE_MS = 30 * 60 * 1000;
 const INSTALL_PROMPT = 'Install how-many-prompts in this repository. Run `npx how-many-prompts` in the repo root and follow what it prints. If GitHub sign-in appears, show me the URL and code and wait. When it prints the README badge snippet, add it near the top of README.md.';
 
 const TRANSPORT_SECURITY_HEADERS = {
@@ -59,6 +60,16 @@ function cacheKey(url, params = []) {
   return key.toString();
 }
 
+function cacheControl(browserSeconds, edgeSeconds = browserSeconds) {
+  return `public, max-age=${browserSeconds}, s-maxage=${edgeSeconds}`;
+}
+
+function cachedResponse(cached, control) {
+  const res = new Response(cached.body, cached);
+  res.headers.set('Cache-Control', control);
+  return res;
+}
+
 function themeMode(request) {
   const cookies = (request.headers.get('Cookie') ?? '').split(';').map(part => part.trim());
   if (cookies.includes('hmp_theme=dark')) return 'dark';
@@ -70,7 +81,8 @@ function themeRedirect(request) {
   const url = new URL(request.url);
   const theme = url.pathname === '/theme/dark' ? 'dark' : 'light';
   const back = url.searchParams.get('back') ?? '/';
-  const target = back.startsWith('/') && !back.startsWith('//') ? back : '/';
+  const local = back.startsWith('/') && !back.startsWith('//') && new URL(back, url).origin === url.origin;
+  const target = local ? back : '/';
   const secure = url.protocol === 'https:' ? '; Secure' : '';
   return new Response(null, {
     status: 303,
@@ -84,7 +96,8 @@ function themeRedirect(request) {
 
 export async function pruneStorage(env, now = Date.now()) {
   await env.DB.batch([
-    env.DB.prepare('DELETE FROM tokens WHERE checked_at < ?').bind(now - CACHE_RETENTION_MS),
+    env.DB.prepare('DELETE FROM tokens WHERE (valid = 1 AND checked_at < ?) OR (valid = 0 AND checked_at < ?)')
+      .bind(now - CACHE_RETENTION_MS, now - INVALID_TOKEN_CACHE_MS),
     env.DB.prepare('DELETE FROM access WHERE checked_at < ?').bind(now - CACHE_RETENTION_MS),
     env.DB.prepare('DELETE FROM ingest_usage WHERE day < ?').bind(new Date(now).toISOString().slice(0, 10)),
   ]);
@@ -112,7 +125,7 @@ export default {
       } else if (url.pathname === '/leaderboards/projects' || url.pathname === '/leaderboards/agents') {
         res = await getLeaderboard(url, request, env, ctx);
       } else if (url.pathname.endsWith('.svg')) res = await getBadge(url, request, env, ctx);
-      else res = await getPage(url, env, request);
+      else res = await getPage(url, env, request, ctx);
       return head ? new Response(null, { status: res.status, headers: res.headers }) : res;
     }
     if (request.method === 'POST' && url.pathname === '/api/events') {
@@ -128,12 +141,13 @@ export default {
 
 async function getHome(request, env, ctx) {
   const cache = caches.default;
+  const control = cacheControl(300);
   const key = cacheKey(new URL(request.url), [
     ['theme', themeMode(request)],
     ['version', env.CF_VERSION_METADATA?.id ?? 'local'],
   ]);
   const cached = await cache.match(key);
-  if (cached) return cached;
+  if (cached) return cachedResponse(cached, control);
 
   const homeProject = await env.DB.prepare('SELECT total FROM projects WHERE name_lc = ?')
     .bind('github:albinshr/how-many-prompts').first();
@@ -146,10 +160,10 @@ async function getHome(request, env, ctx) {
     + `<div class="install"><p class="install-label">Paste this prompt into your coding agent</p><pre class="install-prompt">${esc(INSTALL_PROMPT)}</pre><p class="direct-install">or run <code>npx how-many-prompts</code></p></div>`
     + `<div class="home-bottom"><a class="tool-count" href="/github/albinshr/how-many-prompts"><span class="tool-count-number">${countNumber}</span><span class="tool-count-label">${countLabel}</span></a>`
     + `<p class="privacy"><strong>Privacy.</strong> Prompt text never leaves your machine. Only the agent name, project id, timestamp and a one-way turn hash are uploaded. The server never stores raw GitHub tokens; counts require push access to a public repo. <a href="/privacy">Details</a>.</p></div></section>`;
-  const res = new Response(shell('how many prompts?', body, request, true), {
+  const res = new Response(shell('how many prompts?', body, request, true, '/'), {
     headers: {
       'Content-Type': 'text/html; charset=utf-8',
-      'Cache-Control': 'public, max-age=300, s-maxage=300',
+      'Cache-Control': control,
       Vary: 'Cookie',
       ...HTML_SECURITY_HEADERS,
     },
@@ -160,12 +174,13 @@ async function getHome(request, env, ctx) {
 
 async function getPrivacy(request, env, ctx) {
   const cache = caches.default;
+  const control = cacheControl(3600);
   const key = cacheKey(new URL(request.url), [
     ['theme', themeMode(request)],
     ['version', env.CF_VERSION_METADATA?.id ?? 'local'],
   ]);
   const cached = await cache.match(key);
-  if (cached) return cached;
+  if (cached) return cachedResponse(cached, control);
 
   const body = `<section class="privacy-page" aria-labelledby="privacy-title"><h1 id="privacy-title">Privacy</h1>`
     + '<p class="muted">Last updated: 7 December 2026</p>'
@@ -176,7 +191,7 @@ async function getPrivacy(request, env, ctx) {
     + '<ul><li>Aggregate counts by project, UTC day, and agent. These rows do not include user identity and are kept while the service operates.</li>'
     + '<li>Public repository names and totals, so badges, project pages, and leaderboards can work.</li>'
     + '<li>Turn dedupe hashes for 90 days. They cannot be reversed into prompt text.</li>'
-    + '<li>A SHA-256 token hash mapped to your numeric GitHub user id. This identity cache and push-access results expire after 24 hours; hourly cleanup deletes expired rows.</li>'
+    + '<li>A SHA-256 token hash mapped to your numeric GitHub user id. Valid identity cache and push-access results expire after 24 hours. Invalid-token marker rows expire after 30 minutes; hourly cleanup deletes expired rows.</li>'
     + '<li>Rate-limit usage for the current UTC day.</li></ul>'
     + '<h2>What stays on your computer</h2>'
     + '<p>The queue can contain the agent, turn hash, timestamp, and local working directory until upload succeeds. The GitHub token is stored in macOS Keychain, Linux Secret Service, Windows DPAPI, or the explicitly opted-in owner-only Linux fallback file. Delete the <code>~/.how-many-prompts</code> folder to remove local hmp data.</p>'
@@ -188,10 +203,10 @@ async function getPrivacy(request, env, ctx) {
     + '<p>Where data-protection law applies, hmp relies on legitimate interests in operating and securing the service. Depending on your location, you may have rights to access, correct, delete, restrict, object to, or export personal data. Most server-side identity data expires after 24 hours and is then deleted by hourly cleanup. Do not send a GitHub token or prompt text when making a request.</p>'
     + '<h2>Contact and control</h2>'
     + '<p>Use <code>hmp ignore</code> in a repository to stop counting it, <code>hmp uninstall</code> to remove hooks, and <code>hmp logout</code> to remove the local token. For privacy or security requests, open a private advisory at <a href="https://github.com/albinshr/how-many-prompts/security/advisories/new">GitHub Security Advisories</a>.</p></section>';
-  const res = new Response(shell('Privacy', body, request), {
+  const res = new Response(shell('Privacy', body, request, false, '/privacy'), {
     headers: {
       'Content-Type': 'text/html; charset=utf-8',
-      'Cache-Control': 'public, max-age=3600, s-maxage=3600',
+      'Cache-Control': control,
       Vary: 'Cookie',
       ...HTML_SECURITY_HEADERS,
     },
@@ -272,16 +287,17 @@ async function getBadge(url, request, env, ctx) {
 
   const cache = caches.default;
   const style = url.searchParams.get('style') ?? 'flat';
+  const control = cacheControl(60);
   const key = cacheKey(url, [['style', BADGE_STYLES.has(style) ? style : null]]);
   const cached = await cache.match(key);
-  if (cached) return cached;
+  if (cached) return cachedResponse(cached, control);
 
   const proj = await resolveProject(m[1], env);
   const svg = countBadge(proj?.total > 0 ? proj.total : null, style);
   const res = new Response(svg, {
     headers: {
       'Content-Type': 'image/svg+xml; charset=utf-8',
-      'Cache-Control': 'public, max-age=60, s-maxage=60',
+      'Cache-Control': control,
       ...SVG_SECURITY_HEADERS,
     },
   });
@@ -448,10 +464,10 @@ td{padding-top:8px;padding-bottom:8px}
 }`;
 
 
-function shell(title, body, request, isHome = false) {
+function shell(title, body, request, isHome = false, backTarget = null) {
   const theme = themeMode(request);
   const url = new URL(request.url);
-  const back = encodeURIComponent(url.pathname + url.search);
+  const back = encodeURIComponent(backTarget ?? url.pathname + url.search);
   const iconFor = next => next === 'dark'
     ? '<svg class="theme-icon theme-icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8Z"/></svg>'
     : '<svg class="theme-icon theme-icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>';
@@ -575,9 +591,10 @@ async function getLeaderboard(url, request, env, ctx) {
   const projects = !agents;
   const win = windowKey(url.searchParams.get('window') ?? '30d');
   const query = projects ? leaderboardQuery(url.searchParams.get('q')) : '';
+  const control = cacheControl(120);
   const key = cacheKey(url, [['window', win], ['q', query || null], ['theme', themeMode(request)]]);
   const cached = await cache.match(key);
-  if (cached) return cached;
+  if (cached) return cachedResponse(cached, control);
 
   const rows = agents ? await agentLeaderboard(env, win) : await projectLeaderboard(env, win, query);
   const title = agents ? 'Agents leaderboard' : 'Projects leaderboard';
@@ -588,10 +605,13 @@ async function getLeaderboard(url, request, env, ctx) {
   const controls = `<div class="board-tools">${windowNav(win, projects ? query : '')}${projects ? projectSearch(query, win) : ''}</div>`;
   const body = `<section class="board-page"><header class="board-head"><div class="board-title"><h1>${title}</h1><p class="muted">${note}</p></div>`
     + `${controls}</header><div class="board-scroll" tabindex="0">${board}</div></section>`;
-  const res = new Response(shell(title, body, request), {
+  const state = new URLSearchParams({ window: win });
+  if (query) state.set('q', query);
+  const backTarget = `${url.pathname}?${state.toString()}`;
+  const res = new Response(shell(title, body, request, false, backTarget), {
     headers: {
       'Content-Type': 'text/html; charset=utf-8',
-      'Cache-Control': 'public, max-age=120, s-maxage=120',
+      'Cache-Control': control,
       Vary: 'Cookie',
       ...HTML_SECURITY_HEADERS,
     },
@@ -623,33 +643,49 @@ async function renderPage(proj, path, env, request) {
   const body = `<section class="project-detail"><header class="project-top"><h1><a href="https://github.com/${esc(githubPath)}">${esc(proj.name)}</a></h1>`
     + `<div class="project-widgets">${badgeImg(badgePath, proj.total)}<div class="total-widget"><strong>${totalNumber}</strong> <span>${totalLabel}</span></div></div></header><p class="muted">Counts are reported by hmp clients and are not independently verified.</p>`
     + `<div class="breakdowns"><section class="breakdown"><h2>By agent</h2><div class="breakdown-scroll" tabindex="0">${agentTable}</div></section></div></section>`;
-  return shell(`${proj.name}: ${totalNumber} ${totalLabel}`, body, request);
+  return shell(`${proj.name}: ${totalNumber} ${totalLabel}`, body, request, false, path);
 }
 
 function renderUntracked(rest, path, request) {
   const body = `<section class="untracked"><h1>${esc(rest)}</h1>${badgeImg(path + '.svg', null)}`
     + `<p><strong>${esc(rest)} isn't tracked yet.</strong></p>`
     + `<p>Run <code>npx how-many-prompts</code> in this repository, then refresh this page after your next prompt. Private and non-GitHub repositories are not counted.</p></section>`;
-  return shell(`${rest} isn't tracked yet`, body, request);
+  return shell(`${rest} isn't tracked yet`, body, request, false, path);
 }
 
-async function getPage(url, env, request) {
+async function getPage(url, env, request, ctx) {
   const m = url.pathname.match(/^\/github\/([^/]+\/[^/]+)$/);
   if (!m) return new Response('not found', { status: 404 });
 
+  const cache = caches.default;
+  const control = cacheControl(5);
+  const key = cacheKey(url, [['theme', themeMode(request)]]);
+  const cached = await cache.match(key);
+  if (cached) return cachedResponse(cached, control);
+
   const proj = await resolveProject(m[1], env);
   const tracked = proj && proj.total > 0;
-  const html = tracked
-    ? await renderPage(proj, url.pathname, env, request)
-    : renderUntracked(m[1], url.pathname, request);
-  return new Response(html, {
-    status: tracked ? 200 : 404,
+  if (!tracked) {
+    return new Response(renderUntracked(m[1], url.pathname, request), {
+      status: 404,
+      headers: {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-store',
+        ...HTML_SECURITY_HEADERS,
+      },
+    });
+  }
+
+  const res = new Response(await renderPage(proj, url.pathname, env, request), {
     headers: {
       'Content-Type': 'text/html; charset=utf-8',
-      'Cache-Control': 'no-store',
+      'Cache-Control': control,
+      Vary: 'Cookie',
       ...HTML_SECURITY_HEADERS,
     },
   });
+  ctx.waitUntil(cache.put(key, res.clone()));
+  return res;
 }
 
 // ---- Event ingest ---------------------------------------------------------
@@ -814,9 +850,12 @@ async function sha256hex(text) {
 }
 
 async function identifyUser(hash, token, env, now) {
-  const row = await env.DB.prepare('SELECT user, checked_at FROM tokens WHERE hash = ?')
+  const row = await env.DB.prepare('SELECT user, checked_at, valid FROM tokens WHERE hash = ?')
     .bind(hash).first();
-  if (row && now - row.checked_at < DAY_MS) return row.user;
+  if (row) {
+    const ttl = row.valid ? CACHE_RETENTION_MS : INVALID_TOKEN_CACHE_MS;
+    if (now - row.checked_at < ttl) return row.valid ? row.user : null;
+  }
 
   let res;
   try {
@@ -826,13 +865,18 @@ async function identifyUser(hash, token, env, now) {
   } catch {
     return 'host_error';
   }
-  if (res.status === 401 || res.status === 403) return null;
+  if (res.status === 401) {
+    await env.DB.prepare(
+      'INSERT INTO tokens(hash,user,valid,checked_at) VALUES (?,?,0,?) ON CONFLICT(hash) DO UPDATE SET user = excluded.user, valid = excluded.valid, checked_at = excluded.checked_at',
+    ).bind(hash, '', now).run();
+    return null;
+  }
   if (!res.ok) return 'host_error';
   const me = await res.json();
   if (!Number.isSafeInteger(me?.id) || me.id <= 0) return 'host_error';
   const user = `github:${me.id}`;
   await env.DB.prepare(
-    'INSERT INTO tokens(hash,user,checked_at) VALUES (?,?,?) ON CONFLICT(hash) DO UPDATE SET user = excluded.user, checked_at = excluded.checked_at',
+    'INSERT INTO tokens(hash,user,valid,checked_at) VALUES (?,?,1,?) ON CONFLICT(hash) DO UPDATE SET user = excluded.user, valid = excluded.valid, checked_at = excluded.checked_at',
   ).bind(hash, user, now).run();
   return user;
 }

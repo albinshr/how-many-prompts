@@ -9,6 +9,10 @@ const mock = (path, status, body, times = 1) =>
   env.DB.prepare('INSERT INTO __mock_rules(key,status,body,expect) VALUES (?,?,?,?)')
     .bind(`GET api.github.com${path}`, status, JSON.stringify(body), times).run();
 
+const sha256hex = async text => {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
+};
 const tid = n => String(n).padStart(64, '0');
 const ev = (n, project = 'github:123', agent = 'claude-code') => ({
   project, agent, turn_id: tid(n), ts: '2026-12-01T10:00:00Z',
@@ -43,7 +47,24 @@ describe('badges', () => {
     expect(first.status).toBe(200);
     const second = await get('/github/ghost/cache-test.svg?x=cache-bypass-attempt');
     expect(second.status).toBe(200);
+    expect(second.headers.get('Cache-Control')).toBe('public, max-age=60, s-maxage=60');
     expect(await second.text()).toBe(notTrackedSvg);
+  });
+
+  it('cache hits restore the intended browser TTL after zone rewriting', async () => {
+    await caches.default.put(
+      'https://x/github/ghost/header-rewrite.svg?style=flat',
+      new Response(notTrackedSvg, {
+        headers: {
+          'Content-Type': 'image/svg+xml; charset=utf-8',
+          'Cache-Control': 'public, max-age=14400, s-maxage=60',
+        },
+      }),
+    );
+    const res = await get('/github/ghost/header-rewrite.svg');
+    expect(res.status).toBe(200);
+    expect(res.headers.get('Cache-Control')).toBe('public, max-age=60, s-maxage=60');
+    expect(await res.text()).toBe(notTrackedSvg);
   });
 
   it('badge shows the counted total (case-insensitive name)', async () => {
@@ -314,6 +335,49 @@ describe('caching', () => {
     const third = await post([ev(43, 'github:125')], { token: 't-cache' });
     expect((await third.json()).counted).toBe(1);
   });
+
+  it('negative-caches invalid tokens for 30 minutes without GitHub fanout', async () => {
+    const hash = await sha256hex('t-revoked');
+    await mock('/user', 401, {});
+    const first = await post([ev(44)], { token: 't-revoked' });
+    expect(first.status).toBe(401);
+    expect(await env.DB.prepare('SELECT 1 FROM tokens WHERE hash = ?').bind('t-revoked').first()).toBeNull();
+
+    const second = await post([ev(45)], { token: 't-revoked' });
+    expect(second.status).toBe(401);
+    const cached = await env.DB.prepare('SELECT user, valid FROM tokens WHERE hash = ?').bind(hash).first();
+    expect(cached).toMatchObject({ user: '', valid: 0 });
+
+    const nearlyStale = Date.now() - 29 * 60 * 1000;
+    await env.DB.prepare('UPDATE tokens SET checked_at = ? WHERE hash = ?').bind(nearlyStale, hash).run();
+    const third = await post([ev(46)], { token: 't-revoked' });
+    expect(third.status).toBe(401);
+
+    const stale = Date.now() - 31 * 60 * 1000;
+    await env.DB.prepare('UPDATE tokens SET checked_at = ? WHERE hash = ?').bind(stale, hash).run();
+    await mock('/user', 401, {});
+    const fourth = await post([ev(47)], { token: 't-revoked' });
+    expect(fourth.status).toBe(401);
+
+    await env.DB.prepare('UPDATE tokens SET checked_at = ? WHERE hash = ?').bind(stale, hash).run();
+    await mock('/user', 200, { id: 55 });
+    await mock('/repositories/123', 200, {
+      id: 123, full_name: 'Valid/Again', private: false, permissions: { push: true },
+    });
+    const fifth = await post([ev(48)], { token: 't-revoked' });
+    expect(fifth.status).toBe(200);
+    const validAgain = await env.DB.prepare('SELECT user, valid FROM tokens WHERE hash = ?').bind(hash).first();
+    expect(validAgain).toMatchObject({ user: 'github:55', valid: 1 });
+  });
+
+  it('treats GitHub 403 identity failures as host errors without caching', async () => {
+    await mock('/user', 403, {});
+    const res = await post([ev(49)], { token: 't-locked' });
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ error: 'host_unavailable' });
+    const hash = await sha256hex('t-locked');
+    expect(await env.DB.prepare('SELECT 1 FROM tokens WHERE hash = ?').bind(hash).first()).toBeNull();
+  });
 });
 
 describe('concurrency', () => {
@@ -361,6 +425,8 @@ describe('storage retention', () => {
       env.DB.prepare('INSERT INTO seen(turn_id,created_at) VALUES (?,?)').bind('fresh-seen', now),
       env.DB.prepare('INSERT INTO tokens(hash,user,checked_at) VALUES (?,?,?)').bind('stale-token', 'github:u', staleCache),
       env.DB.prepare('INSERT INTO tokens(hash,user,checked_at) VALUES (?,?,?)').bind('fresh-token', 'github:u', now),
+      env.DB.prepare('INSERT INTO tokens(hash,user,valid,checked_at) VALUES (?,?,?,?)').bind('stale-invalid-token', '', 0, now - 31 * 60 * 1000),
+      env.DB.prepare('INSERT INTO tokens(hash,user,valid,checked_at) VALUES (?,?,?,?)').bind('fresh-invalid-token', '', 0, now),
       env.DB.prepare('INSERT INTO access(user,project,ok,checked_at) VALUES (?,?,?,?)').bind('github:u', 'github:stale', 1, staleCache),
       env.DB.prepare('INSERT INTO access(user,project,ok,checked_at) VALUES (?,?,?,?)').bind('github:u', 'github:fresh', 1, now),
       env.DB.prepare('INSERT INTO ingest_usage(user,day,n) VALUES (?,?,?)').bind('github:u', yesterday, 10),
@@ -376,11 +442,11 @@ describe('storage retention', () => {
     const seen = await env.DB.prepare("SELECT turn_id FROM seen WHERE turn_id IN ('stale-seen','fresh-seen')").all();
     const staleBulk = await env.DB.prepare("SELECT COUNT(*) AS n FROM seen WHERE turn_id LIKE 'bulk-%'").first();
     expect(staleBulk.n).toBe(0);
-    const tokens = await env.DB.prepare("SELECT hash FROM tokens WHERE hash IN ('stale-token','fresh-token')").all();
+    const tokens = await env.DB.prepare("SELECT hash FROM tokens WHERE hash IN ('stale-token','fresh-token','stale-invalid-token','fresh-invalid-token') ORDER BY hash").all();
     const accessRows = await env.DB.prepare("SELECT project FROM access WHERE project IN ('github:stale','github:fresh')").all();
     const usage = await env.DB.prepare('SELECT day, n FROM ingest_usage WHERE user = ?').bind('github:u').all();
     expect(seen.results.map(r => r.turn_id)).toEqual(['fresh-seen']);
-    expect(tokens.results.map(r => r.hash)).toEqual(['fresh-token']);
+    expect(tokens.results.map(r => r.hash)).toEqual(['fresh-invalid-token', 'fresh-token']);
     expect(accessRows.results.map(r => r.project)).toEqual(['github:fresh']);
     expect(usage.results).toEqual([{ day: today, n: 20 }]);
   });

@@ -26,7 +26,7 @@ Workers observability is enabled with invocation logs disabled and traces sample
 
 ## GitHub rate limits
 
-- User token identity and push-access checks count against that user's 5,000 requests per hour. The server caches both results for 24 hours.
+- User token identity and push-access checks count against that user's 5,000 requests per hour. The server caches valid results for 24 hours and invalid bearer-token results for 30 minutes.
 - Badge lookups for repos not yet tracked use `api.github.com/repos/OWNER/REPO`. Without a server token these are unauthenticated and limited to 60 requests per hour per source IP.
 - Set a `GITHUB_TOKEN` Worker secret for production. Use a dedicated fine-grained GitHub token limited to public repository read access. Do not reuse a broad personal token.
 
@@ -35,20 +35,42 @@ cd server
 npx wrangler secret put GITHUB_TOKEN
 ```
 
+## Cache policy
+
+| Response | Browser TTL | Worker edge-cache TTL |
+|---|---:|---:|
+| badge SVG | 60 seconds | 60 seconds |
+| tracked project page | 5 seconds | 5 seconds |
+| home page | 5 minutes | 5 minutes |
+| leaderboard | 2 minutes | 2 minutes |
+| privacy page | 1 hour | 1 hour |
+
+Untracked project pages use `no-store`. Cache keys ignore junk query parameters. Theme-aware HTML keys include the theme state and send `Vary: Cookie`.
+
+Cloudflare's default zone Browser Cache TTL is four hours. It can rewrite `max-age` inside responses stored in the Cache API, which caused production badge hits to return `max-age=14400` even though misses returned `max-age=60`. The Worker resets `Cache-Control` on every cache hit before returning it. Keep that behavior unless the zone is changed to Respect Existing Headers and production headers prove it. GitHub Camo is outside hmp's control and can add another cache layer.
+
 ## Abuse controls already in code
 
 - POST bodies over 100 KB are rejected.
 - One upload can contain at most 200 events and 5 projects. The official CLI sends at most 10 events per request so normal uploads fit the Workers Free D1 statement limit.
 - A contributor can submit at most 2,000 valid event attempts per UTC day. The service also accepts at most 250,000 valid event attempts globally per UTC day. Events over either cap receive 429 and remain in the local queue for a later retry.
-- Badge and leaderboard cache keys ignore junk query parameters, so `?nocache=` or cache-busting junk cannot multiply origin work.
-- GitHub repository-ID lookups are edge-cached for 1 hour when found and 5 minutes when missing. Project pages themselves remain uncached.
-- Push-access and identity checks are cached for 24 hours and then revalidated.
-- Tokens are never stored raw. Only SHA-256 token hashes are stored, and those rows are pruned after 24 hours.
+- Badge, project-page, and leaderboard cache keys ignore junk query parameters, so `?nocache=` or cache-busting junk cannot multiply origin work.
+- GitHub repository-ID lookups are edge-cached for 1 hour when found and 5 minutes when missing. Tracked project pages are edge-cached for 5 seconds; untracked project pages remain uncached so a new install can appear immediately.
+- Push-access and valid identity checks are cached for 24 hours and then revalidated. GitHub 401 identity failures are treated as invalid bearer tokens and cached for 30 minutes. GitHub 403 identity failures are treated as temporary host errors because they can mean rate limiting or lockout; the local CLI queue retains events during that delay.
+- Tokens are never stored raw. Only SHA-256 token hashes are stored. Valid identity rows stop being used after 24 hours. Invalid-token rows stop being used after 30 minutes. Hourly cleanup removes expired rows.
 - Dedupe hashes are pruned after 90 days. Rate-limit rows are pruned after their UTC day. Large dedupe pruning runs in bounded batches so one cron invocation does not attempt an unbounded delete.
 
 The 250,000/day global cap is the cost circuit breaker. Sustained at that level, ingest is about 7.5 million events per month before batching, roughly 52.5 million planned D1 write rows per month, and about 5.5 GB of 90-day dedupe rows. That is intentionally near the paid included allowances and far below the 10 GB hard database cap.
 
 Counts are still self-reported. Push access stops random outsiders, but a maintainer can fabricate valid-looking events. Treat counts and leaderboards as approximate signals, not proof of work.
+
+## Fabricated-count policy
+
+Launch policy: accept and label. hmp cannot prove that a reported prompt happened. Push access only proves that the sender could write to the repository when checked. Leaderboards already say that counts are not independently verified.
+
+The contributor and global daily caps bound fabrication. If a project clearly games the board, do not edit count rows. Record the evidence in an operations note, then decide publicly whether to hide that project from leaderboards. Hiding requires a moderation flag and deploy, so it is not part of the launch path.
+
+Prepared answer: "Counts are self-reported by people with push access. hmp measures reported agent use. We cap daily ingest and may hide clear abuse from public boards."
 
 ## Required Cloudflare rules
 
@@ -61,7 +83,7 @@ The production Free zone has one combined rate-limiting rule, because Free zones
 
 The production edge is also configured to redirect HTTP to HTTPS, require TLS 1.2 or newer, use Full (strict), and send HSTS. Keep those settings enabled.
 
-Invalid bearer tokens are not cached, so the ingest half of this rule is what stops repeated bad-token posts from fanning out to GitHub. The badge half limits unknown-repository lookup bursts. Backfills can hit the ingest rule and will retry later without losing events.
+Invalid bearer tokens are cached for 30 minutes, which reduces repeated bad-token fanout to GitHub. The ingest half of this rule still blocks bursts before the Worker runs. The badge half limits unknown-repository lookup bursts. Backfills can hit the ingest rule and will retry later without losing events.
 
 If the zone is upgraded to a plan with multiple rules, split this into separate ingest and badge rules. A better badge rule would allow about 100 requests per minute per IP with a longer mitigation timeout.
 

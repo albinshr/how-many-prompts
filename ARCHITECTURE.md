@@ -1,6 +1,6 @@
 # how-many-prompts architecture
 
-Status: proposed for review. The schema, write batching, retention, caching, CLI changes, and global ingest ceiling in this document are not deployed yet.
+Status: mixed. The schema, global ingest ceiling, read caching, and invalid-token negative caching are implemented. Aggregate write batching, 30-day dedupe retention, and client-side sync coalescing remain proposals.
 
 Date: 2026-12-05
 
@@ -84,7 +84,7 @@ Only four event fields cross the network:
 
 The server never receives prompt text. It receives the bearer token needed to verify identity and push access, uses it in memory, and stores only its SHA-256 hash.
 
-### Proposed target schema
+### Current target schema
 
 ```sql
 projects(
@@ -111,6 +111,7 @@ seen(
 tokens(
   hash TEXT PRIMARY KEY,
   user TEXT NOT NULL,
+  valid INTEGER NOT NULL DEFAULT 1,
   checked_at INTEGER NOT NULL
 )
 
@@ -130,11 +131,7 @@ ingest_usage(
 )
 ```
 
-Migration `0006_remove_user_attribution` removes user attribution from count rows and drops the unused `users` table. Applying it cannot be undone.
-
-One current field should be removed:
-
-- `projects.owner_user`
+Migration `0006_remove_user_attribution` removes user attribution from count rows and drops the unused `users` table. Migration `0007_remove_project_owner` removes `projects.owner_user`. Applying them cannot be undone.
 
 ## Write path
 
@@ -180,7 +177,8 @@ Required tests:
 | Data | Current retention | Proposed retention | Reason |
 |---|---:|---:|---|
 | `seen` dedupe hashes | 90 days | 30 days | cuts the dominant storage cost by about three times |
-| token identity cache | 24 hours | 24 hours | balances GitHub calls with permission freshness |
+| valid token identity cache | 24 hours | 24 hours | balances GitHub calls with permission freshness |
+| invalid bearer-token cache | 30 minutes | 30 minutes | prevents bad-token fanout to GitHub |
 | push-access cache | 24 hours | 24 hours | same tradeoff |
 | daily ingest usage | current UTC day | current UTC day | needed only for rate limits |
 | raw count rows | indefinite | indefinite for launch | needed for project breakdowns and time-window boards |
@@ -191,34 +189,33 @@ Retention pruning stays bounded: at most 1,000 dedupe rows per delete batch and 
 
 ## Read path and caching
 
-| Route or lookup | Proposed cache behavior | Reason |
+| Route or lookup | Current cache behavior | Reason |
 |---|---|---|
 | badge SVG | 60 seconds | badges do not need second-level freshness |
-| home page | 5 minutes | top projects can lag slightly |
+| home page | 5 minutes | the install-page count can lag slightly |
 | leaderboards | 2 minutes | public rankings can lag slightly |
-| project page | 5 seconds, proposed | collapses viral click bursts while looking live to a human |
+| project page | 5 seconds | collapses viral click bursts while looking live to a human |
 | unknown repository lookup | 5 minutes | prevents repeated GitHub lookups |
 | found repository lookup | 1 hour | repo ids are stable and survive renames |
 | identity and push access | 24 hours | already implemented |
-| invalid bearer token | 15-60 minutes, proposed | prevents bad-token fanout to GitHub |
+| invalid bearer token | 30 minutes | prevents bad-token fanout to GitHub |
 
 Cache keys must keep only known query parameters. Junk parameters such as `?nocache=` must not create new cache keys.
 
-Project pages currently use `no-store`. Changing that is a product decision: the page can be up to five seconds old. The badge is already allowed to be a minute old, so five seconds is consistent with the rest of the product.
+Tracked project pages can be up to five seconds old. Untracked project pages remain uncached so a first successful install can appear immediately. Cache-hit responses reset `Cache-Control` before returning because Cloudflare's zone Browser Cache TTL can rewrite responses stored in the Cache API to its default four-hour browser lifetime.
 
 ## CLI upload behavior
 
 The local queue remains the reliability boundary. Hooks must stay non-blocking and must never lose events because the network or server is down.
 
-Proposed upload policy:
+Current upload policy:
 
 - write the event locally before doing anything else
-- coalesce rapid prompts for a few seconds, then upload
 - upload when ten events are waiting
 - retry later after network errors, 429, 5xx, or missing project remote
 - drop only malformed events after a definitive server 400
 
-A few seconds of client-side delay is invisible because badge freshness is already about a minute. Coalescing reduces Worker requests and gives the server batches that can use aggregate writes.
+The proposed addition is to coalesce rapid prompts for a few seconds before upload. A short client-side delay is invisible because badge freshness is already about a minute. Coalescing reduces Worker requests and gives the server batches that can use aggregate writes.
 
 ## Abuse and cost controls in order
 
@@ -271,16 +268,12 @@ Binary hashes would save storage, but they add migration and binding complexity.
 
 ### Phase 2: resource-minimizing backend
 
-- remove `projects.owner_user`
 - implement aggregate write batches
 - change dedupe retention from 90 to 30 days
-- negative-cache invalid bearer tokens
-- cache project pages for five seconds
 
 ### Phase 3: client efficiency
 
 - coalesce rapid syncs
-- keep ten-event request batches
 - verify no event loss across queue rotation, offline periods, 429 responses, and process shutdown
 
 ### Phase 4: proof
@@ -295,10 +288,7 @@ Binary hashes would save storage, but they add migration and binding complexity.
 Please approve or reject each item before implementation:
 
 1. Reduce dedupe retention from 90 days to 30 days.
-2. Remove `projects.owner_user` from stored project rows.
-3. Implement exact aggregate write batching.
-4. Cache project pages for five seconds.
-5. Coalesce rapid CLI syncs for a few seconds.
-6. Negative-cache invalid bearer tokens for 15-60 minutes.
+2. Implement exact aggregate write batching.
+3. Coalesce rapid CLI syncs for a few seconds.
 
-My recommendation is yes to all six. Together they reduce cost and stored data without adding another service.
+User-attribution removal, project-owner removal, read caching, and invalid-token negative caching are implemented. Aggregate batching, shorter dedupe retention, and client coalescing remain open decisions. Together they would reduce cost and stored data without adding another service.

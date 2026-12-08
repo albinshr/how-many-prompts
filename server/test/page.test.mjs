@@ -1,7 +1,9 @@
 import { env, SELF } from 'cloudflare:test';
 import { describe, it, expect, beforeEach } from 'vitest';
 
-const get = path => SELF.fetch(`https://x${path}`);
+let testOrigin = 'https://x';
+let testIndex = 0;
+const get = path => SELF.fetch(`${testOrigin}${path}`);
 const post = events => SELF.fetch('https://x/api/events', {
   method: 'POST',
   headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tok' },
@@ -22,6 +24,8 @@ const addCount = (project, day, agent, n) =>
 const day = offset => new Date(Date.now() - offset * 86400000).toISOString().slice(0, 10);
 
 beforeEach(async () => {
+  testIndex += 1;
+  testOrigin = `https://t${testIndex}.test`;
   await env.DB.batch([
     env.DB.prepare('DELETE FROM counts'),
     env.DB.prepare('DELETE FROM projects'),
@@ -38,7 +42,8 @@ describe('project page', () => {
     const res = await get('/github/owner/page');
     expect(res.status).toBe(200);
     expect(res.headers.get('Content-Type')).toBe('text/html; charset=utf-8');
-    expect(res.headers.get('Cache-Control')).toBe('no-store');
+    expect(res.headers.get('Cache-Control')).toBe('public, max-age=5, s-maxage=5');
+    expect(res.headers.get('Vary')).toBe('Cookie');
     expect(res.headers.get('Content-Security-Policy')).toContain("script-src 'none'");
     expect(res.headers.get('Referrer-Policy')).toBe('no-referrer');
     const html = await res.text();
@@ -63,10 +68,34 @@ describe('project page', () => {
     expect(html.length).toBeLessThan(20000);
   });
 
+  it('tracked pages cache for five seconds with theme-aware junk-resistant keys', async () => {
+    await addProject('github:667', 'o/cache', 'github:o/cache', 5);
+    await addCount('github:667', day(0), 'codex', 5);
+    const first = await get('/github/o/cache');
+    expect(first.status).toBe(200);
+    expect(await first.text()).toContain('<strong>5</strong>');
+
+    await env.DB.prepare('UPDATE projects SET total = 6 WHERE id = ?').bind('github:667').run();
+    const second = await get('/github/o/cache?nocache=1');
+    expect(second.status).toBe(200);
+    expect(second.headers.get('Cache-Control')).toBe('public, max-age=5, s-maxage=5');
+    const secondHtml = await second.text();
+    expect(secondHtml).toContain('<strong>5</strong>');
+    expect(secondHtml).toContain('back=%2Fgithub%2Fo%2Fcache');
+    expect(secondHtml).not.toContain('nocache');
+
+    const dark = await SELF.fetch(`${testOrigin}/github/o/cache`, { headers: { Cookie: 'hmp_theme=dark' } });
+    expect(dark.status).toBe(200);
+    const darkHtml = await dark.text();
+    expect(darkHtml).toContain('data-theme="dark"');
+    expect(darkHtml).toContain('<strong>6</strong>');
+  });
+
   it('untracked repo: 404 HTML with the install line and grey badge', async () => {
     await mock('/repos/ghost/missing', 404, {});
     const res = await get('/github/ghost/missing');
     expect(res.status).toBe(404);
+    expect(res.headers.get('Cache-Control')).toBe('no-store');
     const html = await res.text();
     expect(html).toContain("isn't tracked yet.");
     expect(html).toContain('Run <code>npx how-many-prompts</code> in this repository');
@@ -190,6 +219,16 @@ describe('leaderboards', () => {
     expect(await empty.text()).toContain('No projects match your search.');
   });
 
+  it('leaderboard cache hits use canonical filter state in theme links', async () => {
+    const first = await get('/leaderboards/projects?window=7d&q=canonicalzzz&junk=first');
+    expect(first.status).toBe(200);
+    const second = await get('/leaderboards/projects?window=7d&q=canonicalzzz&junk=second');
+    expect(second.status).toBe(200);
+    const html = await second.text();
+    expect(html).toContain('back=%2Fleaderboards%2Fprojects%3Fwindow%3D7d%26q%3Dcanonicalzzz');
+    expect(html).not.toContain('junk');
+  });
+
   it('projects leaderboard is not capped at 100 projects', async () => {
     const stmts = [];
     for (let i = 0; i <= 100; i++) {
@@ -287,7 +326,7 @@ describe('home and HEAD', () => {
     expect(cookie).toContain('hmp_theme=dark');
     expect(cookie).toContain('HttpOnly');
 
-    const dark = await SELF.fetch('https://x/github/o/theme', { headers: { Cookie: 'hmp_theme=dark' } });
+    const dark = await SELF.fetch(`${testOrigin}/github/o/theme`, { headers: { Cookie: 'hmp_theme=dark' } });
     const darkHtml = await dark.text();
     expect(darkHtml).toContain('<html lang="en" data-theme="dark">');
     expect(darkHtml).toContain('href="/theme/light?back=%2Fgithub%2Fo%2Ftheme"');
@@ -297,7 +336,7 @@ describe('home and HEAD', () => {
 
     const lightToggle = await SELF.fetch('https://x/theme/light?back=%2Fgithub%2Fo%2Ftheme', { redirect: 'manual' });
     expect(lightToggle.headers.get('Set-Cookie')).toContain('hmp_theme=light');
-    const light = await SELF.fetch('https://x/github/o/theme', { headers: { Cookie: 'hmp_theme=light' } });
+    const light = await SELF.fetch(`${testOrigin}/github/o/theme`, { headers: { Cookie: 'hmp_theme=light' } });
     const lightHtml = await light.text();
     expect(lightHtml).toContain('<html lang="en" data-theme="light">');
     expect(lightHtml).toContain('href="/theme/dark?back=%2Fgithub%2Fo%2Ftheme"');
@@ -306,9 +345,11 @@ describe('home and HEAD', () => {
   });
 
   it('theme redirects only return to local paths', async () => {
-    const res = await SELF.fetch('https://x/theme/dark?back=https%3A%2F%2Fevil.example', { redirect: 'manual' });
-    expect(res.status).toBe(303);
-    expect(res.headers.get('Location')).toBe('https://x/');
+    for (const back of ['https%3A%2F%2Fevil.example', '%2F%5Cevil.example', '%2F%5C%5Cevil.example']) {
+      const res = await SELF.fetch(`https://x/theme/dark?back=${back}`, { redirect: 'manual' });
+      expect(res.status).toBe(303);
+      expect(res.headers.get('Location')).toBe('https://x/');
+    }
   });
 
   it('home is a minimal install page with a live count and privacy note', async () => {

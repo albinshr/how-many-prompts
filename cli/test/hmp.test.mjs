@@ -88,6 +88,7 @@ function tmpenv(extra = {}) {
     HMP_KEYCHAIN_SERVICE: SVC,
     HMP_DEVICE_POLL_MS: '1',
     HMP_NO_BROWSER: '1',
+    ...(process.platform === 'linux' ? { HMP_ALLOW_FILE_TOKEN: '1' } : {}),
     ...extra,
   };
 }
@@ -508,6 +509,16 @@ describe('keychain', () => {
     const src = fs.readFileSync(fileURLToPath(new URL('../src/auth.mjs', import.meta.url)), 'utf8');
     assert.ok(src.includes("['-i']"));
     assert.ok(!/spawnSync\([^)]*\$\{?secret/.test(src));
+  });
+
+  test('linux plaintext fallback requires explicit opt-in', async () => {
+    if (process.platform !== 'linux') return;
+    const env = tmpenv({ PATH: '/nonexistent', HMP_ALLOW_FILE_TOKEN: '0' });
+    const secret = JSON.stringify({ access_token: 'tok-no-opt-in' });
+    assert.throws(
+      () => authInEnv(env, `m.setToken(${JSON.stringify(secret)});`),
+      /HMP_ALLOW_FILE_TOKEN=1/,
+    );
   });
 
   test('linux fallback file is owner-only even when it already exists', async () => {
