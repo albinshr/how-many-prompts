@@ -21,7 +21,7 @@ The server listens on http://localhost:8787. Try these pages:
 
 - `/github/OWNER/REPO.svg` for the badge (`?style=flat-square` or `?style=for-the-badge` for the other styles)
 - `/github/OWNER/REPO` for the project page
-- `/leaderboards/projects`, `/leaderboards/users` and `/leaderboards/agents` for the leaderboards (`?window=7d`, `?window=30d` or `?window=all`)
+- `/leaderboards/projects` and `/leaderboards/agents` for the leaderboards (`?window=7d`, `?window=30d` or `?window=all`; projects also accepts `?q=text`)
 - `/github/torvalds/linux.svg` for the "not tracked" badge
 
 ## Try the CLI against the local server
@@ -120,10 +120,11 @@ These commands use a scratch data folder so your real `~/.how-many-prompts` stay
    npm run release:check
    ```
 
-4. Apply additive server migrations first when they changed, then deploy the server:
+4. Apply server migrations when they changed, then deploy the server:
 
    ```bash
    cd server
+   npx wrangler d1 migrations apply hmp --remote
    npx wrangler deploy
    ```
 

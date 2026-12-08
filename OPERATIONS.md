@@ -54,10 +54,12 @@ Counts are still self-reported. Push access stops random outsiders, but a mainta
 
 The production Free zone has one combined rate-limiting rule, because Free zones include only one rate-limiting rule:
 
-- Expression: `(http.request.uri.path eq "/api/events") or (starts_with(http.request.uri.path, "/github/") and ends_with(http.request.uri.path, ".svg"))`
+- Expression: `(http.request.uri.path eq "/api/events") or (starts_with(http.request.uri.path, "/github/")) or (starts_with(http.request.uri.path, "/leaderboards"))`
 - Characteristics: `cf.colo.id` plus IP (`cf.colo.id` is mandatory in the API)
 - Threshold: 50 requests per 10 seconds
 - Action: Block for 10 seconds
+
+The production edge is also configured to redirect HTTP to HTTPS, require TLS 1.2 or newer, use Full (strict), and send HSTS. Keep those settings enabled.
 
 Invalid bearer tokens are not cached, so the ingest half of this rule is what stops repeated bad-token posts from fanning out to GitHub. The badge half limits unknown-repository lookup bursts. Backfills can hit the ingest rule and will retry later without losing events.
 
@@ -70,4 +72,5 @@ If the zone is upgraded to a plan with multiple rules, split this into separate 
 - Worker request count, error rate, and CPU time.
 - GitHub 403 responses from repository lookup or access checks.
 - Leaderboard query latency as `counts` grows. The current hot queries are indexed, but very large tables may need rollup rows later.
+- Project leaderboard HTML size and query time. Search evaluates all matching projects so results are not limited to the first 100; if growth makes this expensive, add pagination or a bounded ranked page as a product decision.
 - Access-cache staleness. Permission or repository visibility changes can take up to 24 hours to affect counting.

@@ -54,7 +54,7 @@ const server = http.createServer(async (req, res) => {
     deviceStarts.push(body);
     return send(200, {
       device_code: 'dc-1', user_code: 'ABCD-1234',
-      verification_uri: 'http://x/verify', interval: 1, expires_in: 900,
+      verification_uri: `http://${req.headers.host}/verify`, interval: 1, expires_in: 900,
     });
   }
   if (u.pathname === '/login/oauth/access_token' && req.method === 'POST') {
@@ -517,7 +517,7 @@ describe('keychain', () => {
     const tokenPath = path.join(env.HMP_HOME, `${SVC}-github.token`);
     fs.writeFileSync(tokenPath, 'old');
     fs.chmodSync(tokenPath, 0o644);
-    tokenize(env);
+    tokenize({ ...env, HMP_ALLOW_FILE_TOKEN: '1' });
     assert.equal(fs.statSync(tokenPath).mode & 0o777, 0o600);
   });
 });

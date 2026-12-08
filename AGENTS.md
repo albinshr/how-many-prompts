@@ -1,0 +1,24 @@
+# Agent instructions
+
+## Non-negotiables
+
+- Keep the website server-rendered and free of JavaScript. Preserve `script-src 'none'`.
+- Never upload or store prompt text. Never store raw GitHub tokens on the server.
+- Preserve the visual tokens and palette in `DESIGN.md`. Do not add colors, shadows, gradients, card layouts, or a frontend framework.
+- Keep hooks non-blocking and the local queue as the reliability boundary.
+
+## UX direction
+
+- Use GitHub Trending as a behavioral reference while preserving the existing visual system: clear title, one line of context, controls directly above content, predictable rows, right-aligned tabular counts.
+- Use normal links and server-side GET forms for filters. Preserve filter state across related controls and include filter state in cache keys.
+- Keep the homepage a single-action install page. The agent prompt is primary; the direct command is secondary.
+- Design each page to fit one viewport on common desktop and mobile sizes. Do not use `overflow:hidden` on `body` or clip content. Use the viewport-height flex shell, and put rows that exceed the remaining space in keyboard-focusable internal scroll regions.
+- Keep tracked project pages minimal: repository title, badge and exact-count widgets, and breakdowns by agent. No chart, history, project id, footer, or per-user breakdown.
+- Do not store user identity in count rows. Count rows are aggregate project/day/agent rows only.
+- Keep copy plain, short, and specific. Empty states should say what happened and what to do next.
+
+## Workflow
+
+- For page changes, update `server/test/page.test.mjs` first or alongside the implementation.
+- Run `npm test` before finishing. For server-only iteration, `npm -w server test` is enough.
+- Keep diffs surgical. Do not change architecture, retention, privacy behavior, or the design system unless the user asks.

@@ -3,8 +3,10 @@ import { spawnSync } from 'node:child_process';
 import { KEYCHAIN_SERVICE as SVC, GITHUB_WEB, GITHUB_CLIENT_ID, file, ensureHome, insecureHttpUrl } from './paths.mjs';
 
 const HOST = 'github';
+if (/[\r\n]/.test(SVC)) throw new Error('HMP_KEYCHAIN_SERVICE must not contain newlines');
+const securityEscape = value => String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
 const storeScript = secret =>
-  `add-generic-password -U -s "${SVC}" -a "${HOST}" -w "${secret}"\n`;
+  `add-generic-password -U -s "${securityEscape(SVC)}" -a "${HOST}" -w "${securityEscape(secret)}"\n`;
 
 const tokenFile = () => file(`${SVC.replace(/[^a-z0-9_.-]/gi, '_')}-${HOST}.token`);
 
@@ -62,15 +64,19 @@ export function setToken(secret) {
     throw new Error('refusing to store a token with unsafe characters');
   }
   if (process.platform === 'darwin') {
-    const escaped = secret.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
     const r = spawnSync('/usr/bin/security', ['-i'], {
-      input: storeScript(escaped), encoding: 'utf8',
+      input: storeScript(secret), encoding: 'utf8',
     });
     if (r.status !== 0) throw new Error(`security failed: ${r.stderr?.trim()}`);
   } else if (process.platform === 'linux') {
     const r = spawnSync('secret-tool', ['store', '--label=how-many-prompts',
       'service', SVC, 'account', HOST], { input: secret, encoding: 'utf8' });
-    if (r.status !== 0) setTokenFile(secret);
+    if (r.status !== 0) {
+      if (process.env.HMP_ALLOW_FILE_TOKEN !== '1') {
+        throw new Error('Linux Secret Service is unavailable. Install/configure secret-tool, or set HMP_ALLOW_FILE_TOKEN=1 to accept a user-only plaintext fallback file.');
+      }
+      setTokenFile(secret);
+    }
   } else if (process.platform === 'win32') {
     setTokenWindows(secret);
   } else {

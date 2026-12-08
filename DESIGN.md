@@ -78,7 +78,7 @@ Event sent to the server:
 
 ## Privacy and trust
 
-- The server stores counts only: per project, agent, contributor and day.
+- The server stores counts only: per project, agent and day. It does not store GitHub logins for display.
 - Private and non-GitHub repos are never sent.
 - The auth token uses native credential protection: macOS Keychain, Linux Secret Service, or Windows DPAPI. Linux systems without Secret Service fall back to a user-only `0600` file inside `~/.how-many-prompts`.
 - An event counts only if the sender has push access to a public repo (checked through the host API, cached for 24 hours, so permission and visibility changes can take up to 24 hours to apply).
@@ -88,7 +88,7 @@ Event sent to the server:
 ## Badge
 
 - An SVG from our server. The number is shortened (`1.2k`), and an untracked project gets a "not tracked" badge instead of a broken image.
-- The badge links to a project page with the total, a chart and a split by agent.
+- The badge links to a project page with the exact total and splits by agent and user.
 
 ### Visual
 
@@ -141,12 +141,28 @@ The website uses one restrained palette on the 60/30/10 rule: neutral paper for 
 
 The OS light or dark preference is the default. The primary-navigation sun/moon icon stores `hmp_theme` in a first-party cookie as an explicit override, and the server renders `data-theme` only for that override. CSS `prefers-color-scheme` chooses the unconfigured theme and which opposite-mode icon is visible; no JavaScript is required, so the pages keep `script-src 'none'`. Dark mode remaps the same three roles rather than introducing a second palette.
 
+### Site UX
+
+The layout borrows scanning behavior from GitHub Trending while keeping the existing visual system:
+
+- Each board starts with a plain title and one line of context.
+- Controls sit directly above the rows they affect.
+- Time windows are normal links. Project search is a server-side GET form; no JavaScript or client-only state.
+- Search text is preserved when the time window changes, and each search is cached separately.
+- Rows stay text-first and predictable: rank, name, then a right-aligned tabular count.
+- No cards, shadows, gradients, extra accent colors, or decorative motion.
+
+The homepage is a single-action install page. The agent prompt is primary, the direct `npx how-many-prompts` command is secondary, and the live count plus privacy note sit below as compact proof. It intentionally omits the footer and theme control to reduce choices; the OS theme still applies, and an existing theme cookie is still honored.
+
+Pages use a viewport-height shell. Long board and project rows scroll inside keyboard-focusable regions, so the document itself stays one page. Project pages stay sparse: repository title, badge and exact-count widgets, then breakdowns by agent and by user. They omit history charts, project ids, and footers.
+
 ## Leaderboards
 
-- `/leaderboards/projects` ranks public GitHub projects by counted prompts. `/leaderboards/users` ranks GitHub users by aggregate counted prompts across those projects. `/leaderboards/agents` ranks agents by aggregate counted prompts across those projects.
+- `/leaderboards/projects` ranks public GitHub projects by counted prompts. `/leaderboards/agents` ranks agents by aggregate counted prompts across those projects.
 - All three boards support `?window=7d`, `?window=30d` and `?window=all`; 30 days is the default.
-- The homepage shows the all-time top 10 projects.
-- Counts store durable GitHub user ids. The users leaderboard resolves and stores public GitHub logins so it can link to contributor profiles.
+- The projects board also supports `?q=text`, a case-insensitive substring search of up to 100 characters. The query is preserved when changing time windows.
+- The homepage is install-focused and does not repeat the project leaderboard.
+- Count rows do not carry user identities. GitHub identity is used only for sign-in, push-access verification and abuse limits.
 
 ## Backend
 

@@ -6,11 +6,10 @@ Count the AI prompts behind your project. One command sets up tracking in Claude
 
 ## Install
 
-Paste this prompt into your coding agent and it will do the setup for you:
+Paste this prompt into your coding agent:
 
 ```text
-Install how-many-prompts in this repository. Run `npx how-many-prompts` in the repo root and follow what it prints. When it shows a GitHub sign-in URL and code, show them to me and wait while I sign in, then let the command finish. When it prints the README badge snippet, paste the snippet at the top of this repo's README.md.
-
+Install how-many-prompts in this repository. Run `npx how-many-prompts` in the repo root and follow what it prints. If GitHub sign-in appears, show me the URL and code and wait. When it prints the README badge snippet, add it near the top of README.md.
 ```
 
 Requirements: Node 18 or newer, git, and macOS, Linux or Windows.
@@ -23,9 +22,13 @@ The installer signs you in with GitHub, adds a non-blocking hook to supported co
 
 ## Use
 
-Use your coding agent as usual. Each prompt you type updates the count in the README badge. Click the badge to see the exact count, recent history, and agent split on the website.
+Use your coding agent as usual. Each prompt you type updates the count in the README badge. Click the badge to see the exact count and agent breakdown on the website.
 
 The badge image is cached briefly, so a new prompt can take a minute to appear in the README. The project page is not cached.
+
+## Website
+
+The projects leaderboard ranks public repositories over 7 days, 30 days, or all time. Use the search box to filter projects without losing the selected time window. Project pages show the exact count and agent breakdown. The agents leaderboard uses the same time windows.
 
 ## Commands
 
@@ -40,9 +43,9 @@ hmp version    print the CLI version
 
 ## What leaves your machine
 
-Only the agent name, project id, timestamp and a one-way turn hash are uploaded. The prompt text is never uploaded. Your GitHub username may appear on the public users leaderboard. Your GitHub token is used to verify your identity and push access. The server never stores the raw token, only a SHA-256 hash of it.
+Only the agent name, project id, timestamp and a one-way turn hash are uploaded. The prompt text is never uploaded. Your GitHub token is used to verify your identity and push access. The server never stores the raw token, only a SHA-256 hash of it. Count rows do not include user identities.
 
-Tokens are stored in macOS Keychain, Linux Secret Service when available, Windows DPAPI, or a user-only `0600` fallback file on Linux systems without Secret Service.
+Tokens are stored in macOS Keychain, Linux Secret Service when available, Windows DPAPI, or, only when `HMP_ALLOW_FILE_TOKEN=1` is set, a user-only `0600` fallback file on Linux systems without Secret Service. Read the full privacy notice at <https://howmanyprompts.dev/privacy>.
 
 ## Uninstall
 
@@ -54,4 +57,4 @@ This removes only hooks added by `hmp` and restores prior hook configuration. Pr
 
 ## Development
 
-See `DEVELOPMENT.md` for local setup and release steps. See `ARCHITECTURE.md` for the proposed minimum-resource architecture. See `OPERATIONS.md` for production cost, limits, and abuse controls.
+See `DEVELOPMENT.md` for local setup and release steps. See `ARCHITECTURE.md` for the proposed minimum-resource architecture. See `OPERATIONS.md` for production cost, limits, and abuse controls. See `AGENTS.md` for the constraints coding agents should preserve.

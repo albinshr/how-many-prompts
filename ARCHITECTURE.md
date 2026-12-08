@@ -99,14 +99,8 @@ counts(
   project TEXT NOT NULL,
   day TEXT NOT NULL,
   agent TEXT NOT NULL,
-  user TEXT NOT NULL,
   n INTEGER NOT NULL,
-  PRIMARY KEY (project, day, agent, user)
-)
-
-users(
-  id TEXT PRIMARY KEY,
-  login TEXT
+  PRIMARY KEY (project, day, agent)
 )
 
 seen(
@@ -136,11 +130,11 @@ ingest_usage(
 )
 ```
 
+Migration `0006_remove_user_attribution` removes user attribution from count rows and drops the unused `users` table. Applying it cannot be undone.
+
 One current field should be removed:
 
 - `projects.owner_user`
-
-`counts.user` must stay because it feeds the public users leaderboard. Removing `projects.owner_user` reduces storage without losing contributor attribution.
 
 ## Write path
 
@@ -148,7 +142,7 @@ One current field should be removed:
 
 Each accepted event currently causes three logical writes:
 
-1. increment the project/day/agent/user count
+1. increment the project/day/agent count
 2. increment the project total
 3. insert the dedupe hash
 
@@ -159,7 +153,7 @@ That is correct but wasteful for backfills. Ten events in the same project and d
 Use the fact that D1 runs one `batch()` in one SQLite transaction. For each upload:
 
 1. Remove duplicate turn ids inside the request in JavaScript, keeping the first event.
-2. Group events by `(project, day, agent, user)`; one upload already belongs to one contributor.
+2. Group events by `(project, day, agent)`.
 3. Before inserting any `seen` rows, upsert each aggregate group once. The SQL counts only turn ids absent from `seen` through a `VALUES` list.
 4. Update each project total once per project with the number of new events in that project.
 5. Insert all dedupe hashes in one multi-row `INSERT OR IGNORE`.
@@ -189,7 +183,7 @@ Required tests:
 | token identity cache | 24 hours | 24 hours | balances GitHub calls with permission freshness |
 | push-access cache | 24 hours | 24 hours | same tradeoff |
 | daily ingest usage | current UTC day | current UTC day | needed only for rate limits |
-| raw count rows | indefinite | indefinite for launch | needed for 90-day project charts and time-window boards |
+| raw count rows | indefinite | indefinite for launch | needed for project breakdowns and time-window boards |
 
 Thirty days of dedupe retention still covers offline laptops, retries, and ordinary backfills. A client offline for more than thirty days can upload an old duplicate after the hash expires. Counts are already approximate and self-reported, so the storage saving is worth that rare error.
 

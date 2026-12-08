@@ -15,12 +15,9 @@ const mock = (path, status, body, times = 1) =>
 const addProject = (id, name, nameLc, total) =>
   env.DB.prepare('INSERT INTO projects(id,name,name_lc,total,updated_at) VALUES (?,?,?,?,?)')
     .bind(id, name, nameLc, total, Date.now()).run();
-const addCount = (project, day, agent, n, user = 'github:1') =>
-  env.DB.prepare('INSERT INTO counts(project,day,agent,user,n) VALUES (?,?,?,?,?)')
-    .bind(project, day, agent, user, n).run();
-const addUser = (id, login) =>
-  env.DB.prepare('INSERT INTO users(id,login) VALUES (?,?)')
-    .bind(id, login).run();
+const addCount = (project, day, agent, n) =>
+  env.DB.prepare('INSERT INTO counts(project,day,agent,n) VALUES (?,?,?,?)')
+    .bind(project, day, agent, n).run();
 
 const day = offset => new Date(Date.now() - offset * 86400000).toISOString().slice(0, 10);
 
@@ -28,16 +25,15 @@ beforeEach(async () => {
   await env.DB.batch([
     env.DB.prepare('DELETE FROM counts'),
     env.DB.prepare('DELETE FROM projects'),
-    env.DB.prepare('DELETE FROM users'),
   ]);
 });
 
 describe('project page', () => {
-  it('tracked page: exact total, chart of 90 days, agent split', async () => {
+  it('tracked page: widgets plus agent breakdown', async () => {
     await addProject('github:555', 'Owner/Page', 'github:owner/page', 1342);
     await addCount('github:555', day(0), 'claude-code', 900);
     await addCount('github:555', day(1), 'claude-code', 300);
-    await addCount('github:555', day(120), 'claude-code', 100); // outside the chart window
+    await addCount('github:555', day(120), 'claude-code', 100);
     await addCount('github:555', day(2), 'codex', 42);
     const res = await get('/github/owner/page');
     expect(res.status).toBe(200);
@@ -47,16 +43,23 @@ describe('project page', () => {
     expect(res.headers.get('Referrer-Policy')).toBe('no-referrer');
     const html = await res.text();
     expect(html).toContain('<title>Owner/Page: 1,342 prompts</title>');
-    expect(html).toContain('1,342 prompts');
+    expect(html).toContain('class="project-detail"');
+    expect(html).toContain('class="project-widgets"');
+    expect(html).toContain('class="breakdowns"');
+    expect(html).toContain('class="breakdown-scroll" tabindex="0"');
     expect(html).toContain('href="https://github.com/Owner/Page"');
     expect(html).toContain('src="/github/owner/page.svg?v=1342"');
-    expect(html.match(/<rect/g).length).toBe(90);
-    expect(html).not.toContain(`${day(120)}: `);
+    expect(html).toContain('<strong>1,342</strong>');
+    expect(html).toContain('<h2>By agent</h2>');
+    expect(html).not.toContain('<h2>By user</h2>');
     expect(html).toContain('Claude Code');
     expect(html).toContain('Codex');
     expect(html).toContain('97%');
     expect(html).toContain('3%');
-    expect(html).toContain('npx how-many-prompts');
+    expect(html).not.toContain('Last 90 days');
+    expect(html).not.toContain('<rect');
+    expect(html).not.toContain('github:555');
+    expect(html).not.toContain('<footer>');
     expect(html.length).toBeLessThan(20000);
   });
 
@@ -66,8 +69,8 @@ describe('project page', () => {
     expect(res.status).toBe(404);
     const html = await res.text();
     expect(html).toContain("isn't tracked yet.");
-    expect(html).toContain('Type a prompt in a supported coding agent, then refresh this page.');
-    expect(html).toContain('npx how-many-prompts');
+    expect(html).toContain('Run <code>npx how-many-prompts</code> in this repository');
+    expect(html).not.toContain('<footer>');
     expect(html).toContain('src="/github/ghost/missing.svg"');
 
     const second = await get('/github/ghost/missing');
@@ -79,7 +82,7 @@ describe('project page', () => {
     const before = await get('/github/fresh/repo');
     expect(before.status).toBe(404);
 
-    await mock('/user', 200, { id: 8 });
+    await mock('/user', 200, { id: 8, login: 'fresh-user' });
     await mock('/repositories/141', 200, {
       id: 141, full_name: 'Fresh/Repo', private: false, permissions: { push: true },
     });
@@ -94,6 +97,7 @@ describe('project page', () => {
     expect(html).toContain('1 prompt');
     expect(html).not.toContain('1 prompts');
     expect(html).toContain('src="/github/fresh/repo.svg?v=1"');
+    expect(html).not.toContain('<h2>By user</h2>');
   });
 
   it('project name with markup is escaped', async () => {
@@ -104,8 +108,8 @@ describe('project page', () => {
     const html = await res.text();
     expect(html).toContain('o&lt;script&gt;/r');
     expect(html).not.toContain('o<script>');
-  });
 
+  });
 
 });
 
@@ -159,6 +163,48 @@ describe('leaderboards', () => {
     expect(html).not.toContain('o/week-stale');
   });
 
+  it('projects search filters results, preserves the window, and uses separate cache entries', async () => {
+    await addProject('github:9123', 'o/search-alpha', 'github:o/search-alpha', 8);
+    await addProject('github:9124', 'o/search-beta', 'github:o/search-beta', 9);
+    await addCount('github:9123', day(0), 'claude-code', 8);
+    await addCount('github:9124', day(0), 'claude-code', 9);
+
+    const res = await get('/leaderboards/projects?window=7d&q=alpha');
+    expect(res.headers.get('Content-Security-Policy')).toContain("form-action 'self'");
+    const html = await res.text();
+    expect(html).toContain('type="search"');
+    expect(html).toContain('name="q" value="alpha"');
+    expect(html).toContain('name="window" value="7d"');
+    expect(html).toContain('href="?window=all&amp;q=alpha"');
+    expect(html).toContain('o/search-alpha');
+    expect(html).not.toContain('o/search-beta');
+    expect(html).toContain('class="board-scroll" tabindex="0"');
+    expect(html).not.toContain('<footer>');
+
+    const beta = await get('/leaderboards/projects?window=7d&q=beta');
+    const betaHtml = await beta.text();
+    expect(betaHtml).toContain('o/search-beta');
+    expect(betaHtml).not.toContain('o/search-alpha');
+
+    const empty = await get('/leaderboards/projects?window=7d&q=missing');
+    expect(await empty.text()).toContain('No projects match your search.');
+  });
+
+  it('projects leaderboard is not capped at 100 projects', async () => {
+    const stmts = [];
+    for (let i = 0; i <= 100; i++) {
+      const suffix = String(i).padStart(3, '0');
+      const name = `o/cap-${suffix}`;
+      stmts.push(env.DB.prepare('INSERT INTO projects(id,name,name_lc,total,updated_at) VALUES (?,?,?,?,?)')
+        .bind(`github:92${suffix}`, name, `github:${name}`, 200 - i, Date.now()));
+    }
+    await env.DB.batch(stmts);
+
+    const res = await get('/leaderboards/projects?window=all&q=cap-');
+    const html = await res.text();
+    expect(html).toContain('o/cap-100');
+  });
+
   it('agents rank by aggregate prompts across tracked projects', async () => {
     await addProject('github:9131', 'o/agent-board', 'github:o/agent-board', 150000);
     await addCount('github:9131', day(0), 'codex', 100000);
@@ -177,49 +223,11 @@ describe('leaderboards', () => {
     expect(html).toContain('50,000');
   });
 
-  it('users rank by aggregate prompts and link to GitHub profiles', async () => {
-    await addProject('github:9141', 'o/user-board', 'github:o/user-board', 100);
-    await addUser('github:1', 'alice');
-    await addUser('github:2', 'bob');
-    await addCount('github:9141', day(0), 'codex', 70, 'github:1');
-    await addCount('github:9141', day(0), 'gemini', 30, 'github:2');
-
-    const res = await get('/leaderboards/users?window=all');
-    expect(res.status).toBe(200);
-    const html = await res.text();
-    expect(html).toContain('<title>Users leaderboard</title>');
-    expect(html).toContain('href="/leaderboards/users"');
-    expect(html).toContain('href="https://github.com/alice"');
-    expect(html).toContain('href="https://github.com/bob"');
-    const alice = html.indexOf('alice');
-    const bob = html.indexOf('bob');
-    expect(alice).toBeGreaterThan(-1);
-    expect(bob).toBeGreaterThan(-1);
-    expect(alice).toBeLessThan(bob);
-    expect(html).toContain('70');
-    expect(html).toContain('30');
-  });
-
-  it('users leaderboard resolves old numeric ids to GitHub logins', async () => {
-    await addProject('github:9151', 'o/user-resolve', 'github:o/user-resolve', 8);
-    await addCount('github:9151', day(0), 'codex', 8, 'github:44');
-    await mock('/user/44', 200, { id: 44, login: 'resolved-user' });
-
-    const res = await get('/leaderboards/users?window=7d');
-    expect(res.status).toBe(200);
-    const html = await res.text();
-    expect(html).toContain('resolved-user');
-    expect(html).toContain('href="https://github.com/resolved-user"');
-    const stored = await env.DB.prepare('SELECT login FROM users WHERE id = ?').bind('github:44').first();
-    expect(stored.login).toBe('resolved-user');
-  });
-
   it('uses the same minimal row structure on every leaderboard', async () => {
     await addProject('github:9161', 'o/shared-board', 'github:o/shared-board', 6);
-    await addUser('github:1', 'alice');
-    await addCount('github:9161', day(0), 'codex', 6, 'github:1');
+    await addCount('github:9161', day(0), 'codex', 6);
 
-    for (const path of ['/leaderboards/projects', '/leaderboards/users', '/leaderboards/agents']) {
+    for (const path of ['/leaderboards/projects', '/leaderboards/agents']) {
       const res = await get(path);
       const html = await res.text();
       const row = html.match(/<tr>.*?<\/tr>/)?.[0] ?? '';
@@ -228,6 +236,15 @@ describe('leaderboards', () => {
       expect(html).not.toContain('<td class="share"');
       expect(html).not.toContain('<td class="bar-cell"');
     }
+  });
+
+  it('users leaderboard is not available or linked', async () => {
+    const res = await get('/leaderboards/users');
+    expect(res.status).toBe(404);
+
+    const projects = await get('/leaderboards/projects');
+    const html = await projects.text();
+    expect(html).not.toContain('href="/leaderboards/users"');
   });
 
   it('leaderboards index redirects to projects and unknown windows use 30 days', async () => {
@@ -260,8 +277,7 @@ describe('home and HEAD', () => {
     const nav = systemHtml.slice(navStart, navEnd);
     expect(nav).toContain('theme-link theme-when-light');
     expect(nav).toContain('theme-link theme-when-dark');
-    const footer = systemHtml.slice(systemHtml.indexOf('<footer>'), systemHtml.indexOf('</footer>'));
-    expect(footer).not.toContain('theme-link');
+    expect(systemHtml).not.toContain('<footer>');
 
     const toggle = await SELF.fetch('https://x/theme/dark?back=%2Fleaderboards%2Fprojects%3Fwindow%3Dall', { redirect: 'manual' });
     expect(toggle.status).toBe(303);
@@ -320,9 +336,24 @@ describe('home and HEAD', () => {
     const navEnd = html.indexOf('</nav>', navStart);
     const nav = html.slice(navStart, navEnd);
     expect(nav).toContain('Projects');
-    expect(nav).toContain('Users');
+    expect(nav).not.toContain('Users');
     expect(nav).toContain('Agents');
     expect(nav).not.toContain('theme-link');
+  });
+
+  it('privacy page explains retention, rights, and local control', async () => {
+    const res = await get('/privacy');
+    expect(res.status).toBe(200);
+    expect(res.headers.get('Content-Security-Policy')).toContain("script-src 'none'");
+    expect(res.headers.get('Strict-Transport-Security')).toContain('includeSubDomains');
+    expect(res.headers.get('Permissions-Policy')).toContain('camera=()');
+    const html = await res.text();
+    expect(html).toContain('<title>Privacy</title>');
+    expect(html).toContain('Prompt text is never uploaded.');
+    expect(html).toContain('expire after 24 hours');
+    expect(html).toContain('Turn dedupe hashes for 90 days');
+    expect(html).toContain('rights to access, correct, delete');
+    expect(html).toContain('hmp logout');
   });
 
   it('HEAD answers badge and page headers without a body', async () => {

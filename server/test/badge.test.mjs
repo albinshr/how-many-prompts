@@ -53,8 +53,8 @@ describe('badges', () => {
     });
     const res = await post([ev(1), ev(2), ev(3)], { token: 't-ingest' });
     expect(await res.json()).toEqual({ counted: 3, duplicate: 0, denied: 0, invalid: 0 });
-    const storedUser = await env.DB.prepare('SELECT login FROM users WHERE id = ?').bind('github:1').first();
-    expect(storedUser.login).toBe('octocat');
+    const storedCount = await env.DB.prepare('SELECT n FROM counts WHERE project = ?').bind('github:123').first();
+    expect(storedCount.n).toBe(3);
 
     const badge = await get('/github/owner/repo.svg');
     expect(await badge.text()).toBe(countBadge(3));
@@ -118,8 +118,24 @@ describe('badges', () => {
     expect(bogus.headers.get('Content-Type')).toBe('image/svg+xml; charset=utf-8');
     expect(bogus.headers.get('Cache-Control')).toBe('public, max-age=60, s-maxage=60');
     expect(bogus.headers.get('X-Content-Type-Options')).toBe('nosniff');
+    expect(bogus.headers.get('Strict-Transport-Security')).toContain('max-age=31536000');
     expect(bogus.headers.get('Content-Security-Policy')).toContain("default-src 'none'");
     expect(await bogus.text()).toBe(countBadge(3000));
+  });
+
+  it('impossible GitHub paths render not-tracked without a GitHub lookup', async () => {
+    const res = await get('/github/not%20valid/ok.svg');
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe(notTrackedSvg);
+  });
+
+  it('HEAD populates the badge cache for a later GET', async () => {
+    await mock('/repos/head/cache', 404, {});
+    const head = await SELF.fetch('https://x/github/head/cache.svg', { method: 'HEAD' });
+    expect(head.status).toBe(200);
+    const res = await get('/github/head/cache.svg');
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe(notTrackedSvg);
   });
 });
 
@@ -161,6 +177,16 @@ describe('ingest validation', () => {
     expect(await huge.json()).toEqual({ error: 'body_too_large' });
     expect(huge.headers.get('X-Content-Type-Options')).toBe('nosniff');
     expect(huge.headers.get('Cache-Control')).toBe('no-store');
+  });
+
+  it('rejects plaintext non-loopback ingest before reading credentials', async () => {
+    const res = await SELF.fetch('http://example.com/api/events', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer t-plaintext' },
+      body: JSON.stringify({ events: [ev(36)] }),
+    });
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: 'https_required' });
   });
 });
 
@@ -310,13 +336,13 @@ describe('concurrency', () => {
 });
 
 describe('host errors', () => {
-  it('500 on access check -> 503, nothing counted or cached', async () => {
+  it.each([403, 500])('%i on access check -> 503, nothing counted or cached', async status => {
     await mock('/user', 200, { id: 40 });
-    await mock('/repositories/127', 500, {});
-    const res = await post([ev(81, 'github:127')], { token: 't-err' });
+    await mock('/repositories/127', status, {});
+    const res = await post([ev(status === 403 ? 81 : 82, 'github:127')], { token: `t-err-${status}` });
     expect(res.status).toBe(503);
     expect(await res.json()).toEqual({ error: 'host_unavailable' });
-    expect(await inSeen(tid(81))).toBeNull();
+    expect(await inSeen(tid(status === 403 ? 81 : 82))).toBeNull();
     const access = await env.DB.prepare(
       'SELECT 1 FROM access WHERE project = ?',).bind('github:127').first();
     expect(access).toBeNull();

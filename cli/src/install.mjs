@@ -222,7 +222,8 @@ export function uninstallHooks() {
       continue; // unparseable and no readable content: leave it alone
     }
 
-    const backupJson = backup?.content ? JSON.parse(backup.content) : null;
+    let backupJson = null;
+    try { backupJson = backup?.content ? JSON.parse(backup.content) : null; } catch {}
     const before = JSON.stringify(data);
     prune(data, t, backupJson);
     const changed = JSON.stringify(data) !== before;

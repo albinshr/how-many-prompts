@@ -27,10 +27,19 @@ function ghCliToken() {
   return r.status === 0 && r.stdout.trim() ? r.stdout.trim() : null;
 }
 
+function browserUrl(raw) {
+  try {
+    const url = new URL(String(raw));
+    if (url.protocol === 'https:') return url.toString();
+    if (url.protocol === 'http:' && !insecureHttpUrl(url.toString())) return url.toString();
+  } catch {}
+  return null;
+}
+
 function openBrowser(url) {
   if (NO_BROWSER) return;
   if (process.platform === 'win32') {
-    try { spawn('cmd.exe', ['/c', 'start', '', url], { stdio: 'ignore' }).unref(); } catch {}
+    try { spawn('rundll32.exe', ['url.dll,FileProtocolHandler', url], { stdio: 'ignore' }).unref(); } catch {}
     return;
   }
   const cmd = process.platform === 'darwin' ? 'open'
@@ -43,8 +52,12 @@ async function deviceLogin() {
   if (!start.device_code) {
     throw new Error(`Could not start GitHub sign-in: ${start.error ?? 'no device code'}`);
   }
-  console.log(`Open ${start.verification_uri} and enter ${start.user_code}`);
-  openBrowser(start.verification_uri);
+  const verificationUrl = browserUrl(start.verification_uri);
+  const userCode = String(start.user_code ?? '');
+  if (!verificationUrl) throw new Error('GitHub sign-in returned an invalid verification URL.');
+  if (!/^[A-Za-z0-9-]{4,64}$/.test(userCode)) throw new Error('GitHub sign-in returned an invalid user code.');
+  console.log(`Open ${verificationUrl} and enter ${userCode}`);
+  openBrowser(verificationUrl);
   let interval = DEVICE_POLL_MS ?? (start.interval ?? 5) * 1000;
   const deadline = Date.now() + (start.expires_in ?? 900) * 1000;
   while (Date.now() < deadline) {
