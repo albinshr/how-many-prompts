@@ -127,6 +127,9 @@ function printLinks(proj, indent = '') {
   console.log(`${indent}live count: ${url}`);
   console.log(`${indent}README badge:`);
   console.log(`${indent}[![prompts](${url}.svg)](${url})`);
+  console.log(`${indent}Share the project link or add the badge to your README.`);
+  console.log(`${indent}Contributors: run npx how-many-prompts in your own checkout and sign in with your own GitHub account.`);
+  console.log(`${indent}Only prompts from people with push access count.`);
 }
 
 const readEvents = f => {

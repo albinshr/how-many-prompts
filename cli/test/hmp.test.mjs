@@ -64,7 +64,7 @@ const server = http.createServer(async (req, res) => {
   send(404, {});
 });
 
-let base; let port;
+let port;
 before(async () => {
   await new Promise(r => server.listen(0, r));
   port = server.address().port;
@@ -624,6 +624,9 @@ describe('status & ignore', () => {
     assert.ok(r.stdout.includes('waiting to upload: 0'), r.stdout);
     assert.ok(r.stdout.includes(`live count: http://127.0.0.1:${port}/github/o/pub`), r.stdout);
     assert.ok(r.stdout.includes('[![prompts]'), r.stdout);
+    assert.ok(r.stdout.includes('Share the project link or add the badge to your README.'), r.stdout);
+    assert.ok(r.stdout.includes('Contributors: run npx how-many-prompts in your own checkout and sign in with your own GitHub account.'), r.stdout);
+    assert.ok(r.stdout.includes('Only prompts from people with push access count.'), r.stdout);
   });
 
   test('private repo: unsupported message and no badge', async () => {
