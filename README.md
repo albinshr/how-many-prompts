@@ -9,7 +9,7 @@ Count the AI prompts behind your project. One command sets up tracking in Claude
 Paste this prompt into your coding agent:
 
 ```text
-Install how-many-prompts in this repository. Run `npx how-many-prompts` in the repo root and follow what it prints. If GitHub sign-in appears, show me the URL and code and wait. When it prints the README badge snippet, add it near the top of README.md.
+Install how-many-prompts in this repository. Run `npx how-many-prompts` in the repo root and follow what it prints. If it shows a sign-in URL and code, show them to me and wait for me to finish signing in. When it prints a README badge snippet, add it near the top of this repo's README file.
 ```
 
 Requirements: Node 24.22.2 or newer with OpenSSL 3.5 or newer, git, and macOS, Linux or Windows.
@@ -25,6 +25,15 @@ The installer signs you in with GitHub, adds a non-blocking hook to supported co
 Use your coding agent as usual. Each prompt you type updates the count in the README badge. Click the badge to see the exact count and agent breakdown on the website.
 
 The badge image is cached for up to one minute, and GitHub's image proxy can add another cache layer. Project pages are cached for up to five seconds.
+
+### Agent attribution
+
+Project pages show separate counts for Claude Code, Codex, Cursor, Devin, and Gemini CLI under **Agents used**. Each count identifies the coding agent that reported the prompt. Model names are not collected or displayed.
+
+- Codex, Cursor, and Gemini CLI keep their own attribution and repository when run from a Devin environment. Devin's Claude-compatible hook counts as Devin.
+- Legacy Windsurf hooks count as Devin and are installed only when the Devin configuration directory is absent.
+- Cursor tracking depends on the `beforeSubmitPrompt` hook. Headless `cursor-agent -p` runs do not emit it, so they are not counted.
+- Past prompts are backfilled from Claude Code and Codex transcripts only. Other supported agents count new prompts after installation.
 
 ## Website
 

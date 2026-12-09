@@ -81,7 +81,7 @@ The production Free zone has one combined rate-limiting rule, because Free zones
 - Threshold: 50 requests per 10 seconds
 - Action: Block for 10 seconds
 
-The production edge is also configured to redirect HTTP to HTTPS, require TLS 1.2 or newer, use Full (strict), and send HSTS. Keep those settings enabled.
+The production edge is also configured to redirect HTTP to HTTPS, require TLS 1.2 or newer, use Full (strict), and send HSTS. Keep those settings enabled. The edge supports hybrid X25519+ML-KEM-768 key exchange for TLS 1.3 (verified with `openssl s_client -groups X25519MLKEM768`). Older CLI runtimes fall back to classical X25519. That fallback is expected, but it does not protect recorded ciphertexts from future quantum attacks; bearer tokens and event metadata still cross the wire. The edge probe does not verify Worker egress or post-quantum certificate authentication.
 
 Invalid bearer tokens are cached for 30 minutes, which reduces repeated bad-token fanout to GitHub. The ingest half of this rule still blocks bursts before the Worker runs. The badge half limits unknown-repository lookup bursts. Backfills can hit the ingest rule and will retry later without losing events.
 
