@@ -54,7 +54,8 @@ function main() {
   const args = process.argv.slice(2);
   let output;
   if (args.length === 2 && args[0] === '--json') {
-    output = JSON.parse(fs.readFileSync(args[1], 'utf8'));
+    const input = args[1] === '-' || args[1] === '/dev/stdin' ? fs.readFileSync(0, 'utf8') : fs.readFileSync(args[1], 'utf8');
+    output = JSON.parse(input);
   } else if (args.length === 2 && !args[0].startsWith('-') && ['--local', '--remote'].includes(args[1])) {
     const cwd = fileURLToPath(new URL('../server/', import.meta.url));
     output = JSON.parse(execFileSync(process.execPath, [
