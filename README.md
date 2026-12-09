@@ -28,7 +28,7 @@ The badge image is cached for up to one minute, and GitHub's image proxy can add
 
 ## Website
 
-The projects leaderboard ranks public repositories over 7 days, 30 days, or all time. Use the search box to filter projects without losing the selected time window. Project pages show the exact count and agent breakdown. The agents leaderboard uses the same time windows.
+The projects leaderboard ranks public repositories today, this week, this month, or all time. Use the search box to filter projects without losing the selected time window. Project pages show the exact count and agent breakdown. The agents leaderboard uses the same time windows.
 
 ## Commands
 

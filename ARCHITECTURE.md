@@ -278,7 +278,7 @@ Binary hashes would save storage, but they add migration and binding complexity.
 
 ### Phase 4: proof
 
-- run the staging burst test across the global cap
+- run `scripts/load-test-staging.mjs` against the staging Worker across the global cap
 - measure D1 rows read and written, Worker CPU, errors, and latency
 - set D1 size and write-volume alerts
 - update `OPERATIONS.md` with measured numbers

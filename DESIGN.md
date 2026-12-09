@@ -139,7 +139,7 @@ The website uses one restrained palette on the 60/30/10 rule: neutral paper for 
 | Ink (30%) | `#1E2028` | `#F4F3EE` |
 | Prompt violet (10%) | `#6E44FF` | `#9A82FF` |
 
-The OS light or dark preference is the default. The primary-navigation sun/moon icon stores `hmp_theme` in a first-party cookie as an explicit override, and the server renders `data-theme` only for that override. CSS `prefers-color-scheme` chooses the unconfigured theme and which opposite-mode icon is visible; no JavaScript is required, so the pages keep `script-src 'none'`. Dark mode remaps the same three roles rather than introducing a second palette.
+The OS light or dark preference is the default. The same primary-navigation sun/moon icon appears on every page, including the homepage. It stores `hmp_theme` in a first-party cookie as an explicit override, and the server renders `data-theme` only for that override. CSS `prefers-color-scheme` chooses the unconfigured theme and which opposite-mode icon is visible; no JavaScript is required, so the pages keep `script-src 'none'`. Dark mode remaps the same three roles rather than introducing a second palette. When reduced motion is not requested, same-origin navigations use a restrained cross-document fade and the typed color tokens interpolate where supported. Other browsers keep the normal instant navigation.
 
 ### Site UX
 
@@ -152,14 +152,14 @@ The layout borrows scanning behavior from GitHub Trending while keeping the exis
 - Rows stay text-first and predictable: rank, name, then a right-aligned tabular count.
 - No cards, shadows, gradients, extra accent colors, or decorative motion.
 
-The homepage is a single-action install page. The agent prompt is primary, the direct `npx how-many-prompts` command is secondary, and the live count plus privacy note sit below as compact proof. It intentionally omits the footer and theme control to reduce choices; the OS theme still applies, and an existing theme cookie is still honored.
+The homepage is a single-action install page. The agent prompt is primary, the direct `npx how-many-prompts` command is secondary, and the live count plus privacy note sit below as compact proof. It intentionally omits the footer to reduce choices; persistent navigation still carries the same theme control as the other pages.
 
 Pages use a viewport-height shell. Long board and project rows scroll inside keyboard-focusable regions, so the document itself stays one page. Project pages stay sparse: repository title, badge and exact-count widgets, then the agent breakdown. They omit history charts, project ids, and footers.
 
 ## Leaderboards
 
 - `/leaderboards/projects` ranks public GitHub projects by counted prompts. `/leaderboards/agents` ranks agents by aggregate counted prompts across those projects.
-- Both boards support `?window=7d`, `?window=30d` and `?window=all`; 30 days is the default.
+- Both boards support `?window=today`, `?window=week`, `?window=month` and `?window=all`; this month is the default. `?window=7d` and `?window=30d` remain as aliases for old links.
 - The projects board also supports `?q=text`, a case-insensitive substring search of up to 100 characters. The query is preserved when changing time windows.
 - The homepage is install-focused and does not repeat the project leaderboard.
 - Count rows do not carry user identities. GitHub identity is used only for sign-in, push-access verification and abuse limits.

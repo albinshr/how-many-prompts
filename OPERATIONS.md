@@ -87,6 +87,50 @@ Invalid bearer tokens are cached for 30 minutes, which reduces repeated bad-toke
 
 If the zone is upgraded to a plan with multiple rules, split this into separate ingest and badge rules. A better badge rule would allow about 100 requests per minute per IP with a longer mitigation timeout.
 
+## Staging burst load test
+
+`server/wrangler.staging.toml` deploys `how-many-prompts-staging` to workers.dev and uses the separate `hmp-staging` D1 database. `scripts/load-test-staging.mjs` seeds synthetic projects, users, identity rows, and access rows. The bearer tokens are random test values pre-cached in D1, so the test exercises hmp and D1 without calling GitHub.
+
+First setup, or redeploy after server changes:
+
+```bash
+cd server
+npx wrangler deploy -c wrangler.staging.toml
+npx wrangler d1 migrations apply hmp-staging --remote --force -c wrangler.staging.toml
+```
+
+Small smoke test:
+
+```bash
+node scripts/load-test-staging.mjs \
+  --url https://how-many-prompts-staging.howmanyprompts.workers.dev \
+  --users 5 --events-per-user 20 --concurrency 2 --readers 1
+```
+
+The first smoke run passed with 100 counted events, 10 of 10 ingest requests returning 200, matching dedupe rows and project totals, and no harness failures. Initial project reads can return 404 until the first counted event makes a synthetic project tracked.
+
+Full cap-crossing run after Workers Paid is active:
+
+```bash
+node scripts/load-test-staging.mjs \
+  --url https://how-many-prompts-staging.howmanyprompts.workers.dev \
+  --users 150 --events-per-user 1800 --concurrency 40 --readers 4 \
+  --reset --stale-seen 10000 --confirm-paid-load
+```
+
+That shape sends 270,000 valid event attempts in batches of 10. It should accept about 250,000 events and return 429 for the remainder. Do not run it on Workers Free: D1 write limits make the result unrepresentative and can consume the daily free allowance. `--reset` deletes only staging `ingest_usage` rows; the script is hard-coded to `hmp-staging` through `wrangler.staging.toml`.
+
+The output must show matching counted events, new dedupe rows, and project totals. It reports client-observed wall latency, status mix, throughput, and a lower bound for D1 row writes. Use Workers observability during the run for server-side CPU time and trace-level D1 errors. The harness does not retry 429 responses; queue retention for 429 is covered by CLI tests.
+
+To verify pruning after the next hourly cron, replace `<runTag>` with the printed value. This count should become zero:
+
+```sql
+SELECT COUNT(*) AS n
+FROM seen
+WHERE turn_id LIKE '<runTag>%'
+  AND created_at < CAST(strftime('%s', 'now') AS INTEGER) * 1000 - 7776000000;
+```
+
 ## Scaling watchpoints
 
 - D1 database size. The hard paid limit is 10 GB.

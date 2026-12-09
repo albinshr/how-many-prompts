@@ -51,11 +51,15 @@ describe('project page', () => {
     expect(html).toContain('class="project-detail"');
     expect(html).toContain('class="project-widgets"');
     expect(html).toContain('class="breakdowns"');
-    expect(html).toContain('class="breakdown-scroll" tabindex="0"');
+    expect(html).toContain('class="breakdown-scroll" tabindex="0" role="region" aria-labelledby="project-agents"');
+    expect(html).not.toContain('<div class="total-widget">');
+    expect(html).not.toContain('Counts are reported by hmp clients');
+    expect(html.match(/<img /g)).toHaveLength(1);
+    expect(html).toContain('alt="1,342 prompts"');
     expect(html).toContain('href="https://github.com/Owner/Page"');
     expect(html).toContain('src="/github/owner/page.svg?v=1342"');
-    expect(html).toContain('<strong>1,342</strong>');
-    expect(html).toContain('<h2>By agent</h2>');
+    expect(html).not.toContain('<strong>1,342</strong>');
+    expect(html).toContain('<h2 id="project-agents">Agents used</h2>');
     expect(html).not.toContain('<h2>By user</h2>');
     expect(html).toContain('Claude Code');
     expect(html).toContain('Codex');
@@ -73,14 +77,14 @@ describe('project page', () => {
     await addCount('github:667', day(0), 'codex', 5);
     const first = await get('/github/o/cache');
     expect(first.status).toBe(200);
-    expect(await first.text()).toContain('<strong>5</strong>');
+    expect(await first.text()).toContain('src="/github/o/cache.svg?v=5"');
 
     await env.DB.prepare('UPDATE projects SET total = 6 WHERE id = ?').bind('github:667').run();
     const second = await get('/github/o/cache?nocache=1');
     expect(second.status).toBe(200);
     expect(second.headers.get('Cache-Control')).toBe('public, max-age=5, s-maxage=5');
     const secondHtml = await second.text();
-    expect(secondHtml).toContain('<strong>5</strong>');
+    expect(secondHtml).toContain('src="/github/o/cache.svg?v=5"');
     expect(secondHtml).toContain('back=%2Fgithub%2Fo%2Fcache');
     expect(secondHtml).not.toContain('nocache');
 
@@ -88,7 +92,7 @@ describe('project page', () => {
     expect(dark.status).toBe(200);
     const darkHtml = await dark.text();
     expect(darkHtml).toContain('data-theme="dark"');
-    expect(darkHtml).toContain('<strong>6</strong>');
+    expect(darkHtml).toContain('src="/github/o/cache.svg?v=6"');
   });
 
   it('untracked repo: 404 HTML with the install line and grey badge', async () => {
@@ -143,7 +147,7 @@ describe('project page', () => {
 });
 
 describe('leaderboards', () => {
-  it('projects default to the last 30 days and rank by recent prompts', async () => {
+  it('projects default to this month and rank by recent prompts', async () => {
     await addProject('github:9101', 'o/leader-old', 'github:o/leader-old', 100);
     await addProject('github:9102', 'o/leader-new', 'github:o/leader-new', 50);
     await addCount('github:9101', day(0), 'claude-code', 5);
@@ -154,7 +158,7 @@ describe('leaderboards', () => {
     expect(res.headers.get('Content-Type')).toBe('text/html; charset=utf-8');
     const html = await res.text();
     expect(html).toContain('<title>Projects leaderboard</title>');
-    expect(html).toContain('aria-current="page">30 days</a>');
+    expect(html).toContain('aria-current="page">this month</a>');
     const newer = html.indexOf('o/leader-new');
     const older = html.indexOf('o/leader-old');
     expect(newer).toBeGreaterThan(-1);
@@ -179,15 +183,28 @@ describe('leaderboards', () => {
     expect(big).toBeLessThan(small);
   });
 
-  it('projects seven-day window excludes older prompts', async () => {
+  it('projects today window shows only prompts counted today', async () => {
+    await addProject('github:9115', 'o/today-old', 'github:o/today-old', 100);
+    await addProject('github:9116', 'o/today-live', 'github:o/today-live', 3);
+    await addCount('github:9115', day(1), 'claude-code', 100);
+    await addCount('github:9116', day(0), 'claude-code', 3);
+
+    const res = await get('/leaderboards/projects?window=today');
+    const html = await res.text();
+    expect(html).toContain('aria-current="page">today</a>');
+    expect(html).toContain('o/today-live');
+    expect(html).not.toContain('o/today-old');
+  });
+
+  it('projects week window excludes older prompts', async () => {
     await addProject('github:9121', 'o/week-stale', 'github:o/week-stale', 100);
     await addProject('github:9122', 'o/week-live', 'github:o/week-live', 3);
     await addCount('github:9121', day(10), 'claude-code', 100);
     await addCount('github:9122', day(2), 'claude-code', 3);
 
-    const res = await get('/leaderboards/projects?window=7d');
+    const res = await get('/leaderboards/projects?window=week');
     const html = await res.text();
-    expect(html).toContain('aria-current="page">7 days</a>');
+    expect(html).toContain('aria-current="page">this week</a>');
     expect(html).toContain('o/week-live');
     expect(html).not.toContain('o/week-stale');
   });
@@ -198,34 +215,34 @@ describe('leaderboards', () => {
     await addCount('github:9123', day(0), 'claude-code', 8);
     await addCount('github:9124', day(0), 'claude-code', 9);
 
-    const res = await get('/leaderboards/projects?window=7d&q=alpha');
+    const res = await get('/leaderboards/projects?window=week&q=alpha');
     expect(res.headers.get('Content-Security-Policy')).toContain("form-action 'self'");
     const html = await res.text();
     expect(html).toContain('type="search"');
     expect(html).toContain('name="q" value="alpha"');
-    expect(html).toContain('name="window" value="7d"');
+    expect(html).toContain('name="window" value="week"');
     expect(html).toContain('href="?window=all&amp;q=alpha"');
     expect(html).toContain('o/search-alpha');
     expect(html).not.toContain('o/search-beta');
     expect(html).toContain('class="board-scroll" tabindex="0"');
     expect(html).not.toContain('<footer>');
 
-    const beta = await get('/leaderboards/projects?window=7d&q=beta');
+    const beta = await get('/leaderboards/projects?window=week&q=beta');
     const betaHtml = await beta.text();
     expect(betaHtml).toContain('o/search-beta');
     expect(betaHtml).not.toContain('o/search-alpha');
 
-    const empty = await get('/leaderboards/projects?window=7d&q=missing');
+    const empty = await get('/leaderboards/projects?window=week&q=missing');
     expect(await empty.text()).toContain('No projects match your search.');
   });
 
   it('leaderboard cache hits use canonical filter state in theme links', async () => {
-    const first = await get('/leaderboards/projects?window=7d&q=canonicalzzz&junk=first');
+    const first = await get('/leaderboards/projects?window=week&q=canonicalzzz&junk=first');
     expect(first.status).toBe(200);
-    const second = await get('/leaderboards/projects?window=7d&q=canonicalzzz&junk=second');
+    const second = await get('/leaderboards/projects?window=week&q=canonicalzzz&junk=second');
     expect(second.status).toBe(200);
     const html = await second.text();
-    expect(html).toContain('back=%2Fleaderboards%2Fprojects%3Fwindow%3D7d%26q%3Dcanonicalzzz');
+    expect(html).toContain('back=%2Fleaderboards%2Fprojects%3Fwindow%3Dweek%26q%3Dcanonicalzzz');
     expect(html).not.toContain('junk');
   });
 
@@ -286,18 +303,39 @@ describe('leaderboards', () => {
     expect(html).not.toContain('href="/leaderboards/users"');
   });
 
-  it('leaderboards index redirects to projects and unknown windows use 30 days', async () => {
-    const redirect = await SELF.fetch('https://x/leaderboards?window=7d', { redirect: 'manual' });
+  it('leaderboards index redirects to projects and unknown windows use this month', async () => {
+    const redirect = await SELF.fetch('https://x/leaderboards?window=week', { redirect: 'manual' });
     expect(redirect.status).toBe(308);
-    expect(redirect.headers.get('Location')).toBe('https://x/leaderboards/projects?window=7d');
+    expect(redirect.headers.get('Location')).toBe('https://x/leaderboards/projects?window=week');
 
     const res = await get('/leaderboards/projects?window=bad');
     expect(res.status).toBe(200);
-    expect(await res.text()).toContain('aria-current="page">30 days</a>');
+    expect(await res.text()).toContain('aria-current="page">this month</a>');
+  });
+
+  it('legacy 7d and 30d windows map to week and month', async () => {
+    await addProject('github:9171', 'o/alias-board', 'github:o/alias-board', 5);
+    await addCount('github:9171', day(0), 'codex', 5);
+
+    const week = await get('/leaderboards/projects?window=7d');
+    expect((await week.text())).toContain('aria-current="page">this week</a>');
+    const month = await get('/leaderboards/projects?window=30d');
+    expect((await month.text())).toContain('aria-current="page">this month</a>');
   });
 });
 
 describe('home and HEAD', () => {
+  it('keeps the install content reachable in short mobile viewports without scripts', async () => {
+    const res = await get('/');
+    const html = await res.text();
+    expect(res.headers.get('Content-Security-Policy')).toContain("script-src 'none'");
+    expect(html).toContain('<meta name="viewport" content="width=device-width,initial-scale=1">');
+    expect(html).toContain('<section class="home" tabindex="0" aria-labelledby="home-title">');
+    expect(html).toMatch(/\.home\{[^}]*justify-content:safe center/);
+    expect(html).toContain('.home>*{flex:none}');
+    expect(html).not.toContain('<script');
+  });
+
   it('follows the OS theme by default and manual preferences round-trip without scripts', async () => {
     await addProject('github:8897', 'o/theme', 'github:o/theme', 1);
     await addCount('github:8897', day(0), 'devin', 1);
@@ -306,6 +344,12 @@ describe('home and HEAD', () => {
     expect(systemHtml).toContain('<html lang="en"><head>');
     expect(systemHtml).toContain('@media (prefers-color-scheme:dark)');
     expect(systemHtml).toContain(':root:not([data-theme])');
+    expect(systemHtml).toContain('<meta name="color-scheme" content="light dark">');
+    expect(systemHtml).toContain('@media (prefers-reduced-motion:no-preference)');
+    expect(systemHtml).toContain('@view-transition{navigation:auto}');
+    expect(systemHtml).toContain('@property --paper');
+    expect(systemHtml).toContain('transition:--paper 220ms');
+    expect(systemHtml).toContain('::view-transition-old(root),::view-transition-new(root)');
     expect(systemHtml).toContain('href="/theme/dark?back=%2Fgithub%2Fo%2Ftheme"');
     expect(systemHtml).toContain('href="/theme/light?back=%2Fgithub%2Fo%2Ftheme"');
     expect(systemHtml).toContain('theme-icon-moon');
@@ -364,10 +408,22 @@ describe('home and HEAD', () => {
     expect(html).toContain('Paste this prompt into your coding agent');
     expect(html).toContain('Install how-many-prompts in this repository.');
     expect(html).toContain('or run <code>npx how-many-prompts</code>');
+    expect(html).toContain('class="tool-proof"');
+    expect(html).toContain('src="/github/albinshr/how-many-prompts.svg?v=42"');
+    expect(html).toContain('alt=""');
     expect(html).toContain('<span class="tool-count-number">42</span>');
     expect(html).toContain('prompts behind this tool');
-    expect(html).toContain('Prompt text never leaves your machine.');
-    expect(html).toContain('The server never stores raw GitHub tokens; counts require push access to a public repo.');
+    expect(html).toContain('Prompt text and code are never uploaded.');
+    expect(html).toContain('Stored for counts');
+    expect(html).toContain('Public repository id and name, agent, UTC day, and count.');
+    expect(html).toContain('Count rows have no user identity.');
+    expect(html).toContain('Temporary security rows');
+    expect(html).toContain('One-way turn hashes for 90 days.');
+    expect(html).toContain('SHA-256 token hashes, numeric GitHub user ids, and push-access results for 24 hours.');
+    expect(html).toContain('Invalid-token hashes for 30 minutes.');
+    expect(html).toContain('Rate-limit counts for the current UTC day.');
+    expect(html).toContain('Never stored');
+    expect(html).toContain('Prompt text, code, files, and raw GitHub tokens.');
     expect(html).not.toContain('How it works');
     expect(html).not.toContain('Top projects');
     expect(html).not.toContain('Full project leaderboard');
@@ -379,7 +435,9 @@ describe('home and HEAD', () => {
     expect(nav).toContain('Projects');
     expect(nav).not.toContain('Users');
     expect(nav).toContain('Agents');
-    expect(nav).not.toContain('theme-link');
+    expect(nav).toContain('theme-link');
+    expect(nav).toContain('href="/theme/dark?back=%2F"');
+    expect(nav).toContain('href="/theme/light?back=%2F"');
   });
 
   it('privacy page explains retention, rights, and local control', async () => {
@@ -395,6 +453,22 @@ describe('home and HEAD', () => {
     expect(html).toContain('Turn dedupe hashes for 90 days');
     expect(html).toContain('rights to access, correct, delete');
     expect(html).toContain('hmp logout');
+    expect(html).toContain('Rate-limit usage linked to your numeric GitHub user id');
+    expect(html).toContain('Run <code>hmp logout</code> before deleting');
+    expect(html).toContain('These commands do not remove counts already published.');
+    expect(html).toContain('theme preference, which lasts one year');
+    expect(html).toContain('right to complain to your local data-protection authority');
+  });
+
+  it('privacy keeps its heading outside an inset, keyboard-accessible scroll region', async () => {
+    const html = await (await get('/privacy')).text();
+    expect(html).toContain('<header class="privacy-head"><h1 id="privacy-title">Privacy</h1>');
+    expect(html).toContain('</header><div class="privacy-scroll" tabindex="0" role="region" aria-label="Privacy policy">');
+    expect(html).toMatch(/\.privacy-page\{[^}]*min-height:0[^}]*display:flex[^}]*flex-direction:column/);
+    expect(html).toMatch(/\.privacy-scroll\{[^}]*min-height:0[^}]*padding:[^;]*24px[^}]*overflow:auto[^}]*scrollbar-gutter:stable/);
+    expect(html).toContain('.privacy-scroll:focus-visible{outline:2px solid var(--accent);outline-offset:2px}');
+    expect(html).not.toContain('scrollbar-width:none');
+    expect(html).not.toContain('<script');
   });
 
   it('HEAD answers badge and page headers without a body', async () => {

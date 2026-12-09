@@ -156,10 +156,11 @@ async function getHome(request, env, ctx) {
   const countLabel = homeCount == null
     ? 'this tool is not tracked yet'
     : `${homeCount === 1 ? 'prompt' : 'prompts'} behind this tool`;
-  const body = `<section class="home" aria-labelledby="home-title"><h1 id="home-title">how many prompts?</h1>`
+  const badgePath = `/github/albinshr/how-many-prompts.svg?v=${homeCount ?? 0}`;
+  const body = `<section class="home" tabindex="0" aria-labelledby="home-title"><h1 id="home-title">how many prompts?</h1>`
     + `<div class="install"><p class="install-label">Paste this prompt into your coding agent</p><pre class="install-prompt">${esc(INSTALL_PROMPT)}</pre><p class="direct-install">or run <code>npx how-many-prompts</code></p></div>`
-    + `<div class="home-bottom"><a class="tool-count" href="/github/albinshr/how-many-prompts"><span class="tool-count-number">${countNumber}</span><span class="tool-count-label">${countLabel}</span></a>`
-    + `<p class="privacy"><strong>Privacy.</strong> Prompt text never leaves your machine. Only the agent name, project id, timestamp and a one-way turn hash are uploaded. The server never stores raw GitHub tokens; counts require push access to a public repo. <a href="/privacy">Details</a>.</p></div></section>`;
+    + `<div class="home-bottom"><a class="tool-proof" href="/github/albinshr/how-many-prompts">${badgeImg(badgePath, homeCount, '')}<span class="tool-count"><span class="tool-count-number">${countNumber}</span><span class="tool-count-label">${countLabel}</span></span></a>`
+    + `<div class="privacy"><p><strong>Privacy.</strong> Prompt text and code are never uploaded. <a href="/privacy">Details</a>.</p><dl class="data-facts"><div><dt>Stored for counts</dt><dd>Public repository id and name, agent, UTC day, and count. Count rows have no user identity.</dd></div><div><dt>Temporary security rows</dt><dd>One-way turn hashes for 90 days. SHA-256 token hashes, numeric GitHub user ids, and push-access results for 24 hours. Invalid-token hashes for 30 minutes. Rate-limit counts for the current UTC day.</dd></div><div><dt>Never stored</dt><dd>Prompt text, code, files, and raw GitHub tokens.</dd></div></dl></div></div></section>`;
   const res = new Response(shell('how many prompts?', body, request, true, '/'), {
     headers: {
       'Content-Type': 'text/html; charset=utf-8',
@@ -182,27 +183,27 @@ async function getPrivacy(request, env, ctx) {
   const cached = await cache.match(key);
   if (cached) return cachedResponse(cached, control);
 
-  const body = `<section class="privacy-page" aria-labelledby="privacy-title"><h1 id="privacy-title">Privacy</h1>`
-    + '<p class="muted">Last updated: 7 December 2026</p>'
+  const body = `<section class="privacy-page" aria-labelledby="privacy-title"><header class="privacy-head"><h1 id="privacy-title">Privacy</h1><p class="muted">Last updated: 8 December 2026</p></header><div class="privacy-scroll" tabindex="0" role="region" aria-label="Privacy policy">`
     + '<h2>What is uploaded</h2>'
-    + '<p>Prompt text is never uploaded. The CLI reads hook or transcript data only to detect that a user prompt happened. It uploads the agent name, public GitHub repository id, event timestamp, and a one-way SHA-256 turn hash.</p>'
+    + '<p>Prompt text is never uploaded. Code and file contents stay local. The CLI reads hook or transcript data only to detect that a user prompt happened. It uploads the agent name, public GitHub repository id, event timestamp, and a one-way SHA-256 turn hash. Counts are stored by UTC day, not exact event time.</p>'
     + '<p>Your GitHub bearer token is sent over HTTPS when events upload. The server uses it in memory to verify your GitHub user id and push access. It never stores the raw token.</p>'
     + '<h2>What the server stores</h2>'
     + '<ul><li>Aggregate counts by project, UTC day, and agent. These rows do not include user identity and are kept while the service operates.</li>'
-    + '<li>Public repository names and totals, so badges, project pages, and leaderboards can work.</li>'
-    + '<li>Turn dedupe hashes for 90 days. They cannot be reversed into prompt text.</li>'
-    + '<li>A SHA-256 token hash mapped to your numeric GitHub user id. Valid identity cache and push-access results expire after 24 hours. Invalid-token marker rows expire after 30 minutes; hourly cleanup deletes expired rows.</li>'
-    + '<li>Rate-limit usage for the current UTC day.</li></ul>'
+    + '<li>Public repository ids, names, totals, and update times, so badges, project pages, and leaderboards can work.</li>'
+    + '<li>Turn dedupe hashes for 90 days. Receipt times are stored with them. They cannot be reversed into prompt text.</li>'
+    + '<li>A SHA-256 token hash mapped to your numeric GitHub user id, plus validity and check time. Valid identity cache rows expire after 24 hours. Invalid-token marker rows expire after 30 minutes; hourly cleanup deletes expired rows.</li>'
+    + '<li>Push-access results linked to your numeric GitHub user id and the repository id, plus check time. These rows expire after 24 hours.</li>'
+    + '<li>Rate-limit usage linked to your numeric GitHub user id for the current UTC day.</li></ul>'
     + '<h2>What stays on your computer</h2>'
-    + '<p>The queue can contain the agent, turn hash, timestamp, and local working directory until upload succeeds. The GitHub token is stored in macOS Keychain, Linux Secret Service, Windows DPAPI, or the explicitly opted-in owner-only Linux fallback file. Delete the <code>~/.how-many-prompts</code> folder to remove local hmp data.</p>'
+    + '<p>The queue can contain the agent, turn hash, timestamp, and local working directory until upload succeeds. The local project cache can contain the repository remote, public repository id and name, and lookup time. Other local files can contain the server override and ignored-repository list. The GitHub token is stored in macOS Keychain, Linux Secret Service, Windows DPAPI, or the explicitly opted-in owner-only Linux fallback file. Run <code>hmp logout</code> before deleting the <code>~/.how-many-prompts</code> folder.</p>'
     + '<h2>Cookies and analytics</h2>'
-    + '<p>The only hmp cookie is an optional theme preference. The service has no analytics pipeline, advertising tracker, sale of personal data, or prompt-content profiling.</p>'
+    + '<p>The only hmp cookie is an optional theme preference, which lasts one year. The service has no analytics pipeline, advertising tracker, sale of personal data, or prompt-content profiling.</p>'
     + '<h2>Service providers</h2>'
     + '<p>Cloudflare hosts the Worker, database, logs, and edge network. GitHub receives API requests needed to verify identity, repository existence, and push access. npm distributes the CLI. These providers process data under their own privacy policies.</p>'
     + '<h2>Legal rights</h2>'
-    + '<p>Where data-protection law applies, hmp relies on legitimate interests in operating and securing the service. Depending on your location, you may have rights to access, correct, delete, restrict, object to, or export personal data. Most server-side identity data expires after 24 hours and is then deleted by hourly cleanup. Do not send a GitHub token or prompt text when making a request.</p>'
+    + '<p>Where data-protection law applies, hmp relies on legitimate interests in operating and securing the service. Depending on your location, you may have rights to access, correct, delete, restrict, object to, or export personal data, and the right to complain to your local data-protection authority. Most server-side identity data expires after 24 hours and is then deleted by hourly cleanup. Do not send a GitHub token or prompt text when making a request.</p>'
     + '<h2>Contact and control</h2>'
-    + '<p>Use <code>hmp ignore</code> in a repository to stop counting it, <code>hmp uninstall</code> to remove hooks, and <code>hmp logout</code> to remove the local token. For privacy or security requests, open a private advisory at <a href="https://github.com/albinshr/how-many-prompts/security/advisories/new">GitHub Security Advisories</a>.</p></section>';
+    + '<p>Use <code>hmp ignore</code> in a repository to stop counting it, <code>hmp uninstall</code> to remove hooks, and <code>hmp logout</code> to remove the local token. These commands do not remove counts already published. For privacy or security requests, open a private advisory at <a href="https://github.com/albinshr/how-many-prompts/security/advisories/new">GitHub Security Advisories</a>.</p></div></section>';
   const res = new Response(shell('Privacy', body, request, false, '/privacy'), {
     headers: {
       'Content-Type': 'text/html; charset=utf-8',
@@ -316,12 +317,18 @@ const esc = s => String(s)
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
   .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 
-function badgeImg(src, count) {
+function badgeImg(src, count, alt = 'prompt count badge') {
   const [, width, height] = countBadge(count).match(/width="([\d.]+)" height="(\d+)"/);
-  return `<img class="badge" src="${esc(src)}" width="${Math.ceil(Number(width))}" height="${height}" alt="prompt count badge">`;
+  return `<img class="badge" src="${esc(src)}" width="${Math.ceil(Number(width))}" height="${height}" alt="${esc(alt)}">`;
 }
 
 const PAGE_CSS = `
+@property --paper{syntax:"<color>";inherits:true;initial-value:#FAFAF8}
+@property --surface{syntax:"<color>";inherits:true;initial-value:#fff}
+@property --ink{syntax:"<color>";inherits:true;initial-value:#1E2028}
+@property --muted{syntax:"<color>";inherits:true;initial-value:#626575}
+@property --line{syntax:"<color>";inherits:true;initial-value:#E5E3DE}
+@property --accent{syntax:"<color>";inherits:true;initial-value:#6E44FF}
 :root{color-scheme:light;--paper:#FAFAF8;--surface:#fff;--ink:#1E2028;--muted:#626575;--line:#E5E3DE;--accent:#6E44FF;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 :root[data-theme="dark"]{color-scheme:dark;--paper:#14131A;--surface:#1B1A21;--ink:#F4F3EE;--muted:#A8A5B4;--line:#37343F;--accent:#9A82FF}
 *{box-sizing:border-box}
@@ -343,17 +350,27 @@ code{font-family:var(--mono)}
 .site-nav nav a:hover{color:var(--ink)}
 .muted{color:var(--muted)}
 .badge{display:block;width:150px;max-width:100%;height:auto}
-.home{width:min(760px,100%);max-height:100%;margin:auto;padding:clamp(12px,3vh,32px) 0;display:flex;flex-direction:column;justify-content:center;gap:clamp(14px,2.6vh,28px);overflow:auto}
+.home{width:min(760px,100%);max-height:100%;margin:auto;padding:clamp(12px,3vh,32px) 0;display:flex;flex-direction:column;justify-content:safe center;gap:clamp(14px,2.6vh,28px);overflow:auto}
+.home>*{flex:none}
+.home:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .home h1{font-size:clamp(42px,8vw,80px);line-height:.95;letter-spacing:-.065em}
 .install-label{margin:0 0 8px;font-weight:650}
 .install-prompt{margin:0;padding:clamp(12px,2vw,16px);border:1px solid var(--line);border-radius:8px;background:var(--surface);font:clamp(12px,1.4vw,14px)/1.45 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;user-select:all}
 .direct-install{margin:8px 0 0;color:var(--muted);font-size:14px}
-.home-bottom{display:flex;align-items:flex-end;justify-content:space-between;gap:24px;border-top:1px solid var(--line);padding-top:clamp(12px,2.4vh,24px)}
-.tool-count{display:flex;flex:none;align-items:baseline;gap:8px;text-decoration:none}
+.home-bottom{display:flex;align-items:flex-start;justify-content:space-between;gap:24px;border-top:1px solid var(--line);padding-top:clamp(12px,2.4vh,24px)}
+.tool-proof{display:flex;flex:none;flex-direction:column;align-items:flex-start;gap:10px;text-decoration:none}
+.tool-proof .badge{width:auto}
+.tool-count{display:flex;flex:none;align-items:baseline;gap:8px}
 .tool-count-number{font-size:clamp(32px,4.5vw,52px);font-weight:780;line-height:1;letter-spacing:-.055em}
 .tool-count-label{max-width:12ch;color:var(--muted);font-size:14px;line-height:1.2}
 .privacy{max-width:430px;margin:0;color:var(--muted);font-size:13px;line-height:1.45}
 .privacy strong{color:var(--ink)}
+.data-facts{margin:8px 0 0}
+.data-facts div{margin-top:6px}
+.data-facts div:first-child{margin-top:0}
+.data-facts dt{display:inline;color:var(--ink);font-weight:650}
+.data-facts dt::after{content:': '}
+.data-facts dd{display:inline;margin:0}
 table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
 td{padding:8px 12px 8px 0;border-top:1px solid var(--line);vertical-align:middle}td:last-child{padding-right:0}
 .board tr:first-child td,.split tr:first-child td{border-top:0}
@@ -379,22 +396,23 @@ td{padding:8px 12px 8px 0;border-top:1px solid var(--line);vertical-align:middle
 .empty{padding:18px 0;color:var(--muted)}
 .board-scroll,.breakdown-scroll{overflow:auto;overscroll-behavior:contain}
 .board-scroll:focus-visible,.breakdown-scroll:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-.project-detail{flex:1;min-height:0;display:flex;flex-direction:column;padding:clamp(14px,3vh,30px) 0 16px}
-.project-top{display:flex;align-items:flex-end;justify-content:space-between;gap:24px;padding-bottom:clamp(12px,2vh,20px);border-bottom:1px solid var(--line)}
-.project-top h1{font-size:clamp(30px,4.8vw,52px);line-height:1.02;overflow-wrap:anywhere}
+.project-detail{width:min(760px,100%);max-height:100%;min-height:0;margin:auto;display:flex;flex-direction:column;padding:clamp(20px,5vh,56px) 0;gap:clamp(24px,5vh,48px);overflow:auto}
+.project-top{flex:none;text-align:center}
+.project-top h1{font-size:clamp(30px,4.8vw,52px);line-height:1.1;overflow-wrap:anywhere;text-wrap:balance}
 .project-top h1 a{text-decoration:none}.project-top h1 a:hover{text-decoration:underline;text-decoration-color:var(--accent)}
-.project-widgets{display:flex;flex:none;align-items:center;gap:clamp(16px,3vw,28px)}
-.total-widget{display:flex;align-items:baseline;gap:8px;white-space:nowrap}
-.total-widget strong{font-size:clamp(38px,6vw,68px);font-weight:780;line-height:.95;letter-spacing:-.06em}
-.total-widget span{color:var(--muted)}
+.project-widgets{display:flex;justify-content:center;margin-top:24px}
 .board-scroll{flex:1;min-height:0}
-.breakdowns{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr);gap:clamp(20px,4vw,56px)}
-.breakdown{min-width:0;min-height:0;display:flex;flex-direction:column;padding-top:14px}
-.breakdown h2{margin-bottom:4px}
+.breakdowns{width:min(440px,100%);min-height:80px;margin:0 auto;display:flex;flex-direction:column}
+.breakdown{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;border-top:1px solid var(--line);padding-top:20px}
+.breakdown h2{flex:none;margin-bottom:12px;font-size:16px;letter-spacing:-.02em}
 .breakdown-scroll{flex:1;min-height:0}
+.project-detail .split td{padding-top:12px;padding-bottom:12px}
 .untracked{width:min(560px,100%);max-height:100%;margin:auto;padding:20px 0;overflow:auto}
-.privacy-page{width:min(760px,100%);max-height:100%;margin:auto;padding:20px 0;overflow:auto}
+.privacy-page{width:min(760px,100%);max-height:100%;min-height:0;margin:auto;display:flex;flex-direction:column;padding:20px 0}
+.privacy-head{flex:none;padding-bottom:12px;border-bottom:1px solid var(--line)}
 .privacy-page h1{margin-bottom:10px;font-size:clamp(34px,6vw,58px);line-height:1.02}
+.privacy-scroll{flex:1;min-height:0;padding:0 0 24px;overflow:auto;scrollbar-gutter:stable}
+.privacy-scroll:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .privacy-page h2{margin-top:22px;font-size:19px}
 .privacy-page p,.privacy-page ul{margin-top:8px;color:var(--muted)}
 .privacy-page ul{padding-left:22px}
@@ -411,21 +429,23 @@ td{padding:8px 12px 8px 0;border-top:1px solid var(--line);vertical-align:middle
 .theme-link.theme-when-light{display:none}
 .theme-link.theme-when-dark{display:inline-flex}
 }
+@media (prefers-reduced-motion:no-preference){
+@view-transition{navigation:auto}
+:root{transition:--paper 220ms cubic-bezier(.2,0,0,1),--surface 220ms cubic-bezier(.2,0,0,1),--ink 220ms cubic-bezier(.2,0,0,1),--muted 220ms cubic-bezier(.2,0,0,1),--line 220ms cubic-bezier(.2,0,0,1),--accent 220ms cubic-bezier(.2,0,0,1)}
+::view-transition-old(root),::view-transition-new(root){animation-duration:220ms;animation-timing-function:cubic-bezier(.2,0,0,1)}
+}
 @media (max-width:760px){
 .site-shell{padding:0 18px 18px}
 .home-shell{padding-bottom:0}
 .site-nav{gap:12px}
 .site-nav nav a{padding:0 7px}
 .home-bottom{display:block}
-.tool-count{margin-bottom:12px}
+.tool-proof{margin-bottom:12px}
 .privacy{max-width:none}
 .board-head{display:block}
 .board-tools{justify-content:flex-start;margin-top:10px}
 .project-search{flex:1}
 .project-search input{width:auto;flex:1}
-.project-top{display:block}
-.project-widgets{margin-top:14px;justify-content:space-between}
-.breakdowns{grid-template-columns:1fr;grid-template-rows:auto minmax(0,1fr);gap:0}
 }
 @media (max-height:700px){
 .site-nav{min-height:54px}
@@ -435,8 +455,8 @@ td{padding:8px 12px 8px 0;border-top:1px solid var(--line);vertical-align:middle
 .home-bottom{padding-top:12px}
 .privacy{font-size:12px}
 .board-page,.project-detail{padding-top:12px}
-.project-top{padding-bottom:10px}
-.total-widget strong{font-size:clamp(32px,7vh,52px)}
+.project-detail{gap:24px}
+.project-widgets{margin-top:16px}
 td{padding-top:8px;padding-bottom:8px}
 }
 @media (max-width:420px){
@@ -453,7 +473,7 @@ td{padding-top:8px;padding-bottom:8px}
 .install-prompt{padding:9px;font-size:11.5px;line-height:1.35}
 .direct-install{margin-top:6px;font-size:12px}
 .home-bottom{padding-top:10px}
-.tool-count{margin-bottom:8px}
+.tool-proof{margin-bottom:8px}
 .tool-count-number{font-size:32px}
 .tool-count-label{max-width:14ch;font-size:12px}
 .privacy{font-size:12px;line-height:1.35}
@@ -476,21 +496,28 @@ function shell(title, body, request, isHome = false, backTarget = null) {
     ? linkFor('dark', ' theme-when-light') + linkFor('light', ' theme-when-dark')
     : linkFor(theme === 'dark' ? 'light' : 'dark');
   const themeAttr = theme === 'system' ? '' : ` data-theme="${theme}"`;
-  const nav = `<header class="site-nav"><a class="brand" href="/">HMP</a><nav aria-label="Primary"><a href="/leaderboards/projects">Projects</a><a href="/leaderboards/agents">Agents</a>${isHome ? '' : themeLinks}</nav></header>`;
-  return `<!doctype html><html lang="en"${themeAttr}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="Count the AI prompts behind public GitHub projects."><title>${esc(title)}</title><style>${PAGE_CSS}</style></head><body><div class="site-shell${isHome ? ' home-shell' : ''}">${nav}<main>${body}</main></div></body></html>`;
+  const nav = `<header class="site-nav"><a class="brand" href="/">HMP</a><nav aria-label="Primary"><a href="/leaderboards/projects">Projects</a><a href="/leaderboards/agents">Agents</a>${themeLinks}</nav></header>`;
+  return `<!doctype html><html lang="en"${themeAttr}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><meta name="description" content="Count the AI prompts behind public GitHub projects."><title>${esc(title)}</title><style>${PAGE_CSS}</style></head><body><div class="site-shell${isHome ? ' home-shell' : ''}">${nav}<main>${body}</main></div></body></html>`;
 }
 
 
 // ---- Leaderboards ----------------------------------------------------------
 
 const WINDOWS = new Map([
-  ['7d', { label: '7 days', days: 7 }],
-  ['30d', { label: '30 days', days: 30 }],
+  ['today', { label: 'today', days: 1 }],
+  ['week', { label: 'this week', days: 7 }],
+  ['month', { label: 'this month', days: 30 }],
   ['all', { label: 'all time', days: null }],
 ]);
 
+const WINDOW_ALIASES = new Map([
+  ['7d', 'week'],
+  ['30d', 'month'],
+]);
+
 function windowKey(value) {
-  return WINDOWS.has(value) ? value : '30d';
+  const key = WINDOW_ALIASES.get(value) ?? value;
+  return WINDOWS.has(key) ? key : 'month';
 }
 
 function cutoffFor(days) {
@@ -589,7 +616,7 @@ async function getLeaderboard(url, request, env, ctx) {
   const cache = caches.default;
   const agents = url.pathname === '/leaderboards/agents';
   const projects = !agents;
-  const win = windowKey(url.searchParams.get('window') ?? '30d');
+  const win = windowKey(url.searchParams.get('window') ?? 'month');
   const query = projects ? leaderboardQuery(url.searchParams.get('q')) : '';
   const control = cacheControl(120);
   const key = cacheKey(url, [['window', win], ['q', query || null], ['theme', themeMode(request)]]);
@@ -641,8 +668,8 @@ async function renderPage(proj, path, env, request) {
   const badgePath = `${path}.svg?v=${proj.total}`;
   const githubPath = String(proj.name).split('/').map(encodeURIComponent).join('/');
   const body = `<section class="project-detail"><header class="project-top"><h1><a href="https://github.com/${esc(githubPath)}">${esc(proj.name)}</a></h1>`
-    + `<div class="project-widgets">${badgeImg(badgePath, proj.total)}<div class="total-widget"><strong>${totalNumber}</strong> <span>${totalLabel}</span></div></div></header><p class="muted">Counts are reported by hmp clients and are not independently verified.</p>`
-    + `<div class="breakdowns"><section class="breakdown"><h2>By agent</h2><div class="breakdown-scroll" tabindex="0">${agentTable}</div></section></div></section>`;
+    + `<div class="project-widgets" title="${totalNumber} ${totalLabel}">${badgeImg(badgePath, proj.total, `${totalNumber} ${totalLabel}`)}</div></header>`
+    + `<div class="breakdowns"><section class="breakdown"><h2 id="project-agents">Agents used</h2><div class="breakdown-scroll" tabindex="0" role="region" aria-labelledby="project-agents">${agentTable}</div></section></div></section>`;
   return shell(`${proj.name}: ${totalNumber} ${totalLabel}`, body, request, false, path);
 }
 

@@ -21,7 +21,7 @@ The server listens on http://localhost:8787. Try these pages:
 
 - `/github/OWNER/REPO.svg` for the badge (`?style=flat-square` or `?style=for-the-badge` for the other styles)
 - `/github/OWNER/REPO` for the project page
-- `/leaderboards/projects` and `/leaderboards/agents` for the leaderboards (`?window=7d`, `?window=30d` or `?window=all`; projects also accepts `?q=text`)
+- `/leaderboards/projects` and `/leaderboards/agents` for the leaderboards (`?window=today`, `?window=week`, `?window=month` or `?window=all`; projects also accepts `?q=text`)
 - `/github/torvalds/linux.svg` for the "not tracked" badge
 
 ## Try the CLI against the local server
