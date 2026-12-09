@@ -25,6 +25,8 @@ npx wrangler d1 migrations apply hmp --local
 npx wrangler dev
 ```
 
+Optional: copy `.dev.vars.example` to `.dev.vars` and set `GITHUB_TOKEN` to raise the GitHub API rate limit for repo lookups. `.dev.vars` is gitignored; never commit real tokens.
+
 The server listens on http://localhost:8787. Try these pages:
 
 - `/github/OWNER/REPO.svg` for the badge (`?style=flat-square` or `?style=for-the-badge` for the other styles)

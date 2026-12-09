@@ -1,0 +1,4 @@
+# Copy to .dev.vars (gitignored). All values optional.
+# Dedicated fine-grained GitHub token with public-repository read access.
+# Raises the GitHub API rate limit for repo lookups in local dev.
+GITHUB_TOKEN=

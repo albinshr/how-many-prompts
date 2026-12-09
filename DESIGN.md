@@ -50,7 +50,8 @@ Verified:
 
 - Devin runs the hooks in `~/.claude/settings.json`, its own config and the Windsurf file for the same prompt. All three get the same per-turn id (`prompt_id`, or `execution_id` in the Windsurf format), so `turn_id` collapses them into one count.
 - The Devin and Windsurf payloads have no `cwd`. The hook runs in the project root, and `DEVIN_PROJECT_DIR` is set.
-- The Cursor CLI (`cursor-agent`, including `-p`) doesn't run `beforeSubmitPrompt`, so only prompts from the Cursor IDE count.
+- Inside a Devin environment, Codex, Cursor, and Gemini CLI hooks keep their own attribution and repository. Devin's Claude-compatible hook counts as Devin.
+- Cursor tracking depends on the `beforeSubmitPrompt` hook. Headless `cursor-agent -p` runs do not emit it, so they are not counted.
 - Codex asks the user to trust a new hook once before it runs it.
 
 A prompt is a message a person submitted. Tool results, subagent turns and retries don't count.
