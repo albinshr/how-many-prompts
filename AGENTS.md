@@ -6,6 +6,7 @@
 - Never upload or store prompt text. Never store raw GitHub tokens on the server.
 - Preserve the visual tokens and palette in `DESIGN.md`. Do not add colors, shadows, gradients, card layouts, or a frontend framework.
 - Keep hooks non-blocking and the local queue as the reliability boundary.
+- Keep event acceptance shorter than dedupe retention by the allowed future clock skew: currently 89 days of event age plus 1 day of skew within 90 days of hash retention. Aggregate totals never expire.
 
 ## UX direction
 

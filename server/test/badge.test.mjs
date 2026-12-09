@@ -1,7 +1,7 @@
 import { env, SELF } from 'cloudflare:test';
 import { describe, it, expect } from 'vitest';
 import { countBadge } from '../../shared/badge.mjs';
-import { pruneStorage } from '../src/index.mjs';
+import worker, { pruneStorage } from '../src/index.mjs';
 import notTrackedSvg from '../../design/badge/svg/not-tracked.svg?raw';
 
 // Register an outbound mock: a GET to api.github.com + path replies status + JSON body.
@@ -161,6 +161,94 @@ describe('badges', () => {
 });
 
 describe('ingest validation', () => {
+  it('rejects expired events after dedupe cleanup without changing permanent totals', async () => {
+    const now = Date.now();
+    const ts = new Date(now - 91 * 86400000).toISOString();
+    await mock('/user', 200, { id: 9301 });
+    await env.DB.batch([
+      env.DB.prepare('INSERT INTO projects(id,name,name_lc,total,updated_at) VALUES (?,?,?,?,?)')
+        .bind('github:9301', 'o/permanent', 'github:o/permanent', 7, now),
+      env.DB.prepare('INSERT INTO counts(project,day,agent,n) VALUES (?,?,?,?)')
+        .bind('github:9301', ts.slice(0, 10), 'codex', 7),
+      env.DB.prepare('INSERT INTO seen(turn_id,created_at) VALUES (?,?)').bind(tid(9301), Date.parse(ts)),
+    ]);
+    await pruneStorage(env, now);
+    expect(await inSeen(tid(9301))).toBeNull();
+
+    const res = await post([{ ...ev(9301, 'github:9301', 'codex'), ts }], { token: 't-expired' });
+    expect(await res.json()).toEqual({ counted: 0, duplicate: 0, denied: 0, invalid: 1 });
+    expect((await project('github:9301')).total).toBe(7);
+    const count = await env.DB.prepare('SELECT SUM(n) n FROM counts WHERE project = ?').bind('github:9301').first();
+    expect(count.n).toBe(7);
+  });
+
+  it('accepts queued events inside the retention window and protects future clock skew', async () => {
+    const now = Date.now();
+    const future = now + 12 * 3600000;
+    await mock('/user', 200, { id: 9302 });
+    await mock('/repositories/9302', 200, {
+      id: 9302, full_name: 'o/queued', private: false, permissions: { push: true },
+    });
+    const res = await post([
+      { ...ev(9302, 'github:9302'), ts: new Date(now - 89 * 86400000 + 60000).toISOString() },
+      { ...ev(9303, 'github:9302'), ts: new Date(future).toISOString() },
+      { ...ev(9306, 'github:9302'), ts: new Date(now - 89 * 86400000 - 60000).toISOString() },
+      { ...ev(9307, 'github:9302'), ts: new Date(now + 86400000 + 60000).toISOString() },
+    ], { token: 't-queued' });
+    expect(await res.json()).toEqual({ counted: 2, duplicate: 0, denied: 0, invalid: 2 });
+    const seen = await env.DB.prepare('SELECT created_at FROM seen WHERE turn_id = ?').bind(tid(9303)).first();
+    expect(future + 89 * 86400000).toBeLessThan(seen.created_at + 90 * 86400000);
+    await pruneStorage(env, now + 90 * 86400000 + 60000);
+    expect(await inSeen(tid(9303))).toBeNull();
+    expect((await project('github:9302')).total).toBe(2);
+  });
+
+  it('counts concurrent retries once across project and agent totals', async () => {
+    await mock('/user', 200, { id: 9304 });
+    await mock('/repositories/9304', 200, {
+      id: 9304, full_name: 'o/concurrent', private: false, permissions: { push: true },
+    });
+    const initial = await post([ev(9304, 'github:9304')], { token: 't-concurrent' });
+    expect((await initial.json()).counted).toBe(1);
+    const results = await Promise.all(Array.from({ length: 4 }, async () => {
+      const res = await post([ev(9305, 'github:9304'), ev(9305, 'github:9304')], { token: 't-concurrent' });
+      expect(res.status).toBe(200);
+      return res.json();
+    }));
+    expect(results.reduce((n, r) => n + r.counted, 0)).toBe(1);
+    expect(results.reduce((n, r) => n + r.duplicate, 0)).toBe(7);
+    expect((await project('github:9304')).total).toBe(2);
+    const count = await env.DB.prepare('SELECT SUM(n) n FROM counts WHERE project = ?').bind('github:9304').first();
+    expect(count.n).toBe(2);
+  });
+
+  it('rolls back counts and dedupe together when an ingest transaction fails', async () => {
+    await mock('/user', 200, { id: 9308 });
+    await mock('/repositories/9308', 200, {
+      id: 9308, full_name: 'o/atomic', private: false, permissions: { push: true },
+    });
+    const event = ev(9308, 'github:9308');
+    const request = new Request('https://x/api/events', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer t-atomic', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ events: [event] }),
+    });
+    const DB = {
+      prepare: sql => env.DB.prepare(sql),
+      batch: statements => env.DB.batch(statements.length === 3
+        ? [...statements, env.DB.prepare('INSERT INTO seen(turn_id,created_at) VALUES (?,NULL)').bind(tid(9309))]
+        : statements),
+    };
+    await expect(worker.fetch(request, { ...env, DB }, {})).rejects.toThrow();
+    expect((await project('github:9308')).total).toBe(0);
+    expect(await inSeen(event.turn_id)).toBeNull();
+    const count = await env.DB.prepare('SELECT COUNT(*) n FROM counts WHERE project = ?').bind(event.project).first();
+    expect(count.n).toBe(0);
+    const retry = await post([event], { token: 't-atomic' });
+    expect(await retry.json()).toEqual({ counted: 1, duplicate: 0, denied: 0, invalid: 0 });
+    expect((await project(event.project)).total).toBe(1);
+  });
+
   it('rejects extra keys, big batches, bad tokens, bad projects', async () => {
     const extra = { ...ev(31), prompt: 'secret' };
     await mock('/user', 200, { id: 3 });

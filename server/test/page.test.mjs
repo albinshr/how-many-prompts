@@ -1,6 +1,6 @@
 import { env, SELF } from 'cloudflare:test';
 import { describe, it, expect, beforeEach } from 'vitest';
-import worker from '../src/index.mjs';
+import worker, { pruneStorage } from '../src/index.mjs';
 
 let testOrigin = 'https://x';
 let testIndex = 0;
@@ -129,6 +129,19 @@ describe('search engines', () => {
 });
 
 describe('project page', () => {
+  it('offers stable badge and project links', async () => {
+    await addProject('github:557', 'Owner/Shared', 'github:owner/shared', 12);
+    const res = await get('/github/owner/shared?ref=untrusted');
+    const html = await res.text();
+    expect(html).toContain('tabindex="0" aria-label="Project count"');
+    expect(html).toMatch(/\.project-detail\{[^}]*max-height:calc\(100svh - 88px\)/);
+    expect(html).not.toContain('<summary>');
+    expect(html).not.toContain('class="sharing"');
+    expect(html).not.toContain('?ref=untrusted');
+    expect(html).not.toContain('<script');
+    expect(res.headers.get('Content-Security-Policy')).toContain("script-src 'none'");
+  });
+
   it('tracked page: widgets plus agent breakdown', async () => {
     await addProject('github:555', 'Owner/Page', 'github:owner/page', 1342);
     await addCount('github:555', day(0), 'claude-code', 900);
@@ -211,6 +224,9 @@ describe('project page', () => {
     const html = await res.text();
     expect(html).toContain("isn't tracked yet.");
     expect(html).toContain('Run <code>npx how-many-prompts</code> in this repository');
+    expect(html).toContain('Paste this prompt into your coding agent');
+    expect(html).toContain('tabindex="0" aria-label="Installation prompt"');
+    expect(html).toContain('You need push access to a public GitHub repository.');
     expect(html).not.toContain('<footer>');
     expect(html).toContain('src="/github/ghost/missing.svg"');
 
@@ -289,6 +305,34 @@ describe('leaderboards', () => {
     expect(big).toBeGreaterThan(-1);
     expect(small).toBeGreaterThan(-1);
     expect(big).toBeLessThan(small);
+  });
+
+  it('keeps all-time project and agent rankings after retention cleanup', async () => {
+    await addProject('github:9311', 'o/forever-alpha', 'github:o/forever-alpha', 8);
+    await addProject('github:9312', 'o/forever-beta', 'github:o/forever-beta', 8);
+    await addCount('github:9311', day(365), 'codex', 8);
+    await addCount('github:9312', day(365), 'gemini', 8);
+    await addProject('github:9313', null, null, 1000);
+    await addCount('github:9313', day(365), 'cursor', 1000);
+    await pruneStorage(env);
+
+    const projects = await (await get('/leaderboards/projects?window=all')).text();
+    expect(projects.indexOf('o/forever-alpha')).toBeGreaterThan(-1);
+    expect(projects.indexOf('o/forever-alpha')).toBeLessThan(projects.indexOf('o/forever-beta'));
+    expect(projects).not.toContain('1,000');
+    const agents = await (await get('/leaderboards/agents?window=all')).text();
+    expect(agents).toContain('Codex');
+    expect(agents).toContain('Gemini CLI');
+    expect(agents).not.toContain('<td>Cursor</td>');
+    expect(agents.match(/class="count">8<\/td>/g)).toHaveLength(2);
+  });
+
+  it('uses the permanent ranking index without a temporary sort', async () => {
+    const { results } = await env.DB.prepare(
+      'EXPLAIN QUERY PLAN SELECT p.id, p.name, p.total n FROM projects p WHERE p.name IS NOT NULL AND p.total > 0 ORDER BY p.total DESC, p.name_lc ASC',
+    ).all();
+    expect(results.some(row => row.detail.includes('projects_all_time'))).toBe(true);
+    expect(results.some(row => row.detail.includes('TEMP B-TREE'))).toBe(false);
   });
 
   it('projects today window shows only prompts counted today', async () => {
@@ -492,7 +536,7 @@ describe('home and HEAD', () => {
     for (const path of ['/', '/leaderboards/projects', '/leaderboards/agents', '/github/o/header', '/privacy']) {
       const html = await (await get(path)).text();
       const current = html.match(/<header class="site-nav">[\s\S]*?<\/header>/)[0];
-      const normalized = current.replace(/back=[^" ]*/g, 'back=page');
+      const normalized = current.replace(/back=[^" ]*/g, 'back=page').replace(/ aria-current="page"/g, '');
       header ??= normalized;
       expect(normalized).toBe(header);
       expect(html).toContain('.site-nav nav{flex:1;display:flex;align-items:center;gap:4px}');
@@ -528,11 +572,29 @@ describe('home and HEAD', () => {
     expect(systemHtml).toContain('transition:--paper 320ms');
     expect(systemHtml).toContain('::view-transition-old(root){animation:140ms ease-in both vt-fade-out}');
     expect(systemHtml).toContain('::view-transition-new(root){animation:260ms ease-out 60ms both vt-fade-in}');
+    expect(systemHtml).toContain('::view-transition-group(*){animation-duration:280ms');
+    expect(systemHtml).toContain('.site-nav{view-transition-name:site-nav}');
+    expect(systemHtml).toContain('.site-nav nav a[aria-current]{view-transition-name:nav-current}');
+    expect(systemHtml).toContain('.theme-link{view-transition-name:theme-toggle}');
+    expect(systemHtml).toContain('.board-title h1{view-transition-name:board-title}');
+    expect(systemHtml).toContain('.windows{view-transition-name:board-windows}');
+    expect(systemHtml).toContain('.windows a[aria-current]{view-transition-name:window-current}');
+    expect(systemHtml).toContain('.board tbody tr:hover,.split tbody tr:hover{background:var(--surface)}');
+    expect(systemHtml).toContain('a:hover .badge{transform:scale(1.03)}');
+    expect(systemHtml).toContain('<h1 style="view-transition-name:vt-p-8897">');
     expect(systemHtml).toContain('--dur-fast:120ms');
     expect(systemHtml).toContain('--ease-out:cubic-bezier(.16,1,.3,1)');
     expect(systemHtml).toContain('transition:color var(--dur-fast) var(--ease-out)');
     expect(systemHtml).toContain('@media (prefers-reduced-motion:reduce)');
     expect(systemHtml).toContain('transition-duration:.01ms!important');
+    const board = await get('/leaderboards/projects?window=all');
+    const boardHtml = await board.text();
+    expect(boardHtml).toContain('href="/github/o/theme" style="view-transition-name:vt-p-8897"');
+    expect(boardHtml).toContain('<td class="count" style="view-transition-name:vt-n-8897">');
+    expect(boardHtml).toContain('<a href="/leaderboards/projects" aria-current="page">Projects</a>');
+    expect(boardHtml).toContain('<a href="/leaderboards/agents">Agents</a>');
+    expect(systemHtml).toContain('<div class="project-widgets" style="view-transition-name:vt-n-8897"');
+
     expect(systemHtml).toContain('href="/theme/dark?back=%2Fgithub%2Fo%2Ftheme"');
     expect(systemHtml).toContain('href="/theme/light?back=%2Fgithub%2Fo%2Ftheme"');
     expect(systemHtml).toContain('theme-icon-moon');
@@ -589,6 +651,11 @@ describe('home and HEAD', () => {
     expect(html).toContain('<a class="brand" href="/">HMP</a>');
     expect(html).toContain('<h1 id="home-title">how many prompts?</h1>');
     expect(html).toContain('Paste this prompt into your coding agent');
+    expect(html).toContain('Count the AI prompts behind your public repository.');
+    expect(html).toContain('Sign in with GitHub, then add the badge once.');
+    expect(html).toContain('Claude Code, Codex, Cursor, Devin, and Gemini CLI');
+    expect(html).toContain('Node 24.22.2+');
+    expect(html).toContain('tabindex="0" aria-label="Installation prompt"');
     expect(html).toContain('Install how-many-prompts in this repository.');
     expect(html).toContain('or run <code>npx how-many-prompts</code>');
     expect(html).toContain('class="widget-demo"');

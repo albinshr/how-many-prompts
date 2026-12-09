@@ -47,6 +47,8 @@ npx wrangler secret put GITHUB_TOKEN
 
 Untracked project pages use `no-store`. Cache keys ignore junk query parameters. Theme-aware HTML keys include the theme state and send `Vary: Cookie`.
 
+Migration `0009_all_time_ranking.sql` indexes public, positive project totals in ranking order, avoiding a temporary sort for the unfiltered all-time project board. Updating a total also updates this index; include that cost when checking billed writes. The board still returns every matching project, and all-time agent rankings still aggregate daily count rows. Neither query has a fixed workload as the dataset grows. Measure uncached query latency, rows read, and response size before adding pagination or a separate agent rollup.
+
 Cloudflare's default zone Browser Cache TTL is four hours. It can rewrite `max-age` inside responses stored in the Cache API, which caused production badge hits to return `max-age=14400` even though misses returned `max-age=60`. The Worker resets `Cache-Control` on every cache hit before returning it. Keep that behavior unless the zone is changed to Respect Existing Headers and production headers prove it. GitHub Camo is outside hmp's control and can add another cache layer.
 
 ## Abuse controls already in code
@@ -57,8 +59,8 @@ Cloudflare's default zone Browser Cache TTL is four hours. It can rewrite `max-a
 - Badge, project-page, and leaderboard cache keys ignore junk query parameters, so `?nocache=` or cache-busting junk cannot multiply origin work.
 - GitHub repository-ID lookups are edge-cached for 1 hour when found and 5 minutes when missing. Tracked project pages are edge-cached for 5 seconds; untracked project pages remain uncached so a new install can appear immediately.
 - Push-access and valid identity checks are cached for 24 hours and then revalidated. GitHub 401 identity failures are treated as invalid bearer tokens and cached for 30 minutes. GitHub 403 identity failures are treated as temporary host errors because they can mean rate limiting or lockout; the local CLI queue retains events during that delay.
-- Tokens are never stored raw. Only SHA-256 token hashes are stored. Valid identity rows stop being used after 24 hours. Invalid-token rows stop being used after 30 minutes. Hourly cleanup removes expired rows.
-- Dedupe hashes are pruned after 90 days. Rate-limit rows are pruned after their UTC day. Large dedupe pruning runs in bounded batches so one cron invocation does not attempt an unbounded delete.
+- Tokens are never stored raw. Only SHA-512 token hashes are stored. Valid identity rows stop being used after 24 hours. Invalid-token rows stop being used after 30 minutes. Hourly cleanup removes expired rows.
+- Dedupe hashes are pruned after 90 days. Events must be no older than 89 days, with at most 1 day of future clock skew. This margin ensures an unchanged event is invalid by the time its dedupe hash can be pruned. Older queued or backfilled events are rejected as invalid and are not retried by the CLI. Aggregate project and daily agent counts never expire. Rate-limit rows are pruned after their UTC day. Large dedupe pruning runs in bounded batches so one cron invocation does not attempt an unbounded delete.
 
 The 250,000/day global cap is the cost circuit breaker. Sustained at that level, ingest is about 7.5 million events per month before batching, roughly 52.5 million planned D1 write rows per month, and about 5.5 GB of 90-day dedupe rows. That is intentionally near the paid included allowances and far below the 10 GB hard database cap.
 
@@ -150,7 +152,7 @@ Any `WARN`, missing size metadata, command failure, or malformed output exits 1;
 On WARN:
 
 1. Check the D1 dashboard for actual size and billed write trends. For overdue rows, check the hourly cron and bounded pruning in `pruneStorage` before changing policy. Re-run the check after the next cron.
-2. If dedupe storage dominates, lower `SEEN_RETENTION_MS` in `server/src/index.mjs`, test, and deploy. Shorter retention lets older replayed events count again; record that tradeoff. Let bounded pruning drain the backlog rather than issuing an unbounded delete.
+2. If dedupe storage dominates, review a lower `SEEN_RETENTION_MS` in `server/src/index.mjs`, test, and deploy. `MAX_EVENT_AGE_MS` follows retention with a one-day clock-skew margin. Shorter retention also shortens how long queued and backfilled events remain eligible; record that tradeoff. Let bounded pruning drain the backlog rather than issuing an unbounded delete.
 3. If writes or growth remain high, lower `GLOBAL_DAILY_EVENT_LIMIT` in the same file, test, and deploy. Events above the cap receive 429 and stay in the local queue. Update the cap and cost estimates in this runbook.
 4. Plan sharding before the database reaches 8 GB. Sharding needs explicit routing and aggregate-query design; it is not an automatic action of this check.
 5. Consider changing dedupe encoding from 64-character hex hashes to compact binary storage. Preserve hash strength and dedupe behavior, measure index/storage savings, and plan a migration before deploying. Do not truncate hashes as a quick fix.

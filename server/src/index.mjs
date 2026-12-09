@@ -7,7 +7,6 @@ const GITHUB_OWNER_RE = /^[A-Za-z0-9-]{1,39}$/;
 const GITHUB_REPO_RE = /^[A-Za-z0-9._-]{1,100}$/;
 const TURN_RE = /^[0-9a-f]{64}$/;
 const EVENT_KEYS = ['project', 'agent', 'turn_id', 'ts'];
-const MIN_TS = Date.parse('2020-01-01T00:00:00Z');
 const TS_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
 const MAX_EVENT_BODY = 100_000;
 const MAX_PROJECTS_PER_BATCH = 5;
@@ -15,6 +14,7 @@ const USER_DAILY_EVENT_LIMIT = 2000;
 const GLOBAL_DAILY_EVENT_LIMIT = 250_000;
 const GLOBAL_USAGE_USER = '*';
 const SEEN_RETENTION_MS = 90 * DAY_MS;
+const MAX_EVENT_AGE_MS = SEEN_RETENTION_MS - DAY_MS;
 const SEEN_PRUNE_BATCH = 1000;
 const SEEN_PRUNE_MAX_BATCHES = 100;
 const CACHE_RETENTION_MS = DAY_MS;
@@ -218,7 +218,8 @@ async function getHome(request, env, ctx) {
   const homeCount = homeProject?.total > 0 ? homeProject.total : null;
   const badgePath = `/github/albinshr/how-many-prompts.svg?v=${homeCount ?? 0}`;
   const body = `<section class="home" tabindex="0" aria-labelledby="home-title"><h1 id="home-title">how many prompts?</h1>`
-    + `<div class="install"><p class="install-label">Paste this prompt into your coding agent</p><pre class="install-prompt">${esc(INSTALL_PROMPT)}</pre><p class="direct-install">or run <code>npx how-many-prompts</code></p></div>`
+    + `<p class="muted">Count the AI prompts behind your public repository.</p>`
+    + `<div class="install"><p class="install-label">Paste this prompt into your coding agent</p><pre class="install-prompt" tabindex="0" aria-label="Installation prompt">${esc(INSTALL_PROMPT)}</pre><p class="direct-install">or run <code>npx how-many-prompts</code> in your repository</p><p class="direct-install">Sign in with GitHub, then add the badge once. Keep prompting to update it.</p><p class="direct-install">Claude Code, Codex, Cursor, Devin, and Gemini CLI. Node 24.22.2+ with OpenSSL 3.5+ required.</p></div>`
     + `<div class="home-bottom"><div class="widget-demo"><p class="widget-label">The badge it adds to your README</p><a class="tool-proof" href="/github/albinshr/how-many-prompts">${badgeImg(badgePath, homeCount)}</a></div>`
     + `<div class="privacy"><p><strong>Your prompts stay on your computer.</strong> hmp uploads that a prompt happened, never what it said. <a href="/privacy">Details</a>.</p><dl class="data-facts"><div><dt>Never uploaded</dt><dd>Prompt text, code, or files.</dd></div><div><dt>Published counts</dt><dd>A count per public repository id and name, agent, and UTC day. Counts have no user identity.</dd></div><div><dt>Deleted automatically</dt><dd>Turn ID hashes, never hashes of prompt text, after 90 days. Your numeric GitHub user id, SHA-512 token hash, and push-access check after 24 hours, or 30 minutes for an invalid token. Rate-limit counts after the UTC day ends.</dd></div></dl></div></div></section>`;
   const res = new Response(shell(HOME_TITLE, body, request, true, '/', { path: '/', jsonLd: HOME_JSON_LD }), {
@@ -435,11 +436,14 @@ code{font-family:var(--mono)}
 .brand{font-weight:750;text-decoration:none;white-space:nowrap}
 .site-nav nav{flex:1;display:flex;align-items:center;gap:4px}
 .site-nav nav .theme-link{margin-left:auto}
-.site-nav nav a{display:inline-flex;align-items:center;min-height:40px;padding:0 10px;color:var(--muted);text-decoration:none}
+.site-nav nav a{display:inline-flex;align-items:center;min-height:40px;padding:0 10px;color:var(--muted);text-decoration:none;transition:color var(--dur-fast) var(--ease-out),transform 90ms var(--ease-out)}
 .site-nav nav a:hover{color:var(--ink)}
+.site-nav nav a:active{transform:scale(.96)}
+.site-nav nav a[aria-current]{color:var(--ink);font-weight:650;text-decoration:underline;text-decoration-color:var(--accent);text-underline-offset:6px}
 .muted{color:var(--muted)}
-.badge{display:block;width:150px;max-width:100%;height:auto}
-.home{width:min(760px,100%);max-height:100%;margin:auto;padding:clamp(12px,3vh,32px) 0;display:flex;flex-direction:column;justify-content:safe center;gap:clamp(14px,2.6vh,28px);overflow:auto}
+.badge{display:block;width:150px;max-width:100%;height:auto;transition:transform 160ms var(--ease-out)}
+a:hover .badge{transform:scale(1.03)}
+.home{width:min(760px,100%);max-height:calc(100svh - 64px);margin:auto;padding:clamp(12px,3vh,32px) 0;display:flex;flex-direction:column;justify-content:safe center;gap:clamp(14px,2.6vh,28px);overflow:auto}
 .home>*{flex:none}
 .home:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .home h1{font-size:clamp(42px,8vw,80px);line-height:.95;letter-spacing:-.065em}
@@ -460,6 +464,8 @@ code{font-family:var(--mono)}
 .data-facts dd{display:inline;margin:0}
 table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
 td{padding:8px 12px 8px 0;border-top:1px solid var(--line);vertical-align:middle}td:last-child{padding-right:0}
+tbody tr{transition:background-color var(--dur-fast) var(--ease-out)}
+.board tbody tr:hover,.split tbody tr:hover{background:var(--surface)}
 .board tr:first-child td,.split tr:first-child td{border-top:0}
 .board td:nth-child(2),.split td:first-child{overflow-wrap:anywhere;font-weight:650}
 .board a,.split a{text-decoration:underline;text-decoration-color:var(--line);text-underline-offset:3px}
@@ -473,8 +479,15 @@ td{padding:8px 12px 8px 0;border-top:1px solid var(--line);vertical-align:middle
 .board-title p{margin-top:6px;font-size:14px}
 .board-tools{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:4px 20px}
 .windows{display:flex;flex-wrap:wrap;gap:4px 12px}
-.windows a{display:inline-flex;align-items:center;min-height:38px;color:var(--muted);text-decoration:none;white-space:nowrap}
+.windows a{display:inline-flex;align-items:center;min-height:38px;color:var(--muted);text-decoration:none;white-space:nowrap;transition:color var(--dur-fast) var(--ease-out),transform 90ms var(--ease-out)}
+.windows a:active{transform:scale(.96)}
 .windows a[aria-current]{color:var(--ink);font-weight:700;text-decoration:underline;text-decoration-color:var(--accent);text-underline-offset:6px}
+.site-nav{view-transition-name:site-nav}
+.site-nav nav a[aria-current]{view-transition-name:nav-current}
+.theme-link{view-transition-name:theme-toggle}
+.board-title h1{view-transition-name:board-title}
+.windows{view-transition-name:board-windows}
+.windows a[aria-current]{view-transition-name:window-current}
 .project-search{display:flex;gap:8px}
 .project-search input{width:210px;min-width:0;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--ink);font:inherit;transition:border-color var(--dur-fast) var(--ease-out)}
 .project-search button{padding:8px 12px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--ink);font:inherit;cursor:pointer;transition:border-color var(--dur-fast) var(--ease-out),color var(--dur-fast) var(--ease-out),transform 90ms var(--ease-out)}
@@ -484,7 +497,7 @@ td{padding:8px 12px 8px 0;border-top:1px solid var(--line);vertical-align:middle
 .empty{padding:18px 0;color:var(--muted)}
 .board-scroll,.breakdown-scroll{overflow:auto;overscroll-behavior:contain}
 .board-scroll:focus-visible,.breakdown-scroll:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-.project-detail{width:min(760px,100%);max-height:100%;min-height:0;margin:auto;display:flex;flex-direction:column;padding:clamp(20px,5vh,56px) 0;gap:clamp(24px,5vh,48px);overflow:auto}
+.project-detail{width:min(760px,100%);max-height:calc(100svh - 88px);min-height:0;margin:auto;display:flex;flex-direction:column;padding:clamp(20px,5vh,56px) 0;gap:clamp(24px,5vh,48px);overflow:auto}
 .project-top{flex:none;text-align:center}
 .project-top h1{font-size:clamp(30px,4.8vw,52px);line-height:1.1;overflow-wrap:anywhere;text-wrap:balance}
 .project-top h1 a{text-decoration:none}.project-top h1 a:hover{text-decoration:underline;text-decoration-color:var(--accent)}
@@ -495,7 +508,8 @@ td{padding:8px 12px 8px 0;border-top:1px solid var(--line);vertical-align:middle
 .breakdown h2{flex:none;margin-bottom:12px;font-size:16px;letter-spacing:-.02em}
 .breakdown-scroll{flex:1;min-height:0}
 .project-detail .split td{padding-top:12px;padding-bottom:12px}
-.untracked{width:min(560px,100%);max-height:100%;margin:auto;padding:20px 0;overflow:auto}
+.install-prompt:focus-visible,.project-detail:focus-visible,.untracked:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.untracked{width:min(560px,100%);max-height:calc(100svh - 88px);margin:auto;padding:20px 0;overflow:auto}
 .privacy-page{width:min(680px,100%);margin:0 auto;padding:clamp(20px,4vh,40px) 0 56px}
 .privacy-head{padding-bottom:16px;margin-bottom:8px;border-bottom:1px solid var(--line)}
 .privacy-page h1{margin-bottom:10px;font-size:clamp(34px,6vw,58px);line-height:1.02}
@@ -521,6 +535,7 @@ td{padding:8px 12px 8px 0;border-top:1px solid var(--line);vertical-align:middle
 :root{transition:--paper 320ms cubic-bezier(.45,0,.35,1),--surface 320ms cubic-bezier(.45,0,.35,1),--ink 320ms cubic-bezier(.45,0,.35,1),--muted 320ms cubic-bezier(.45,0,.35,1),--line 320ms cubic-bezier(.45,0,.35,1),--accent 320ms cubic-bezier(.45,0,.35,1)}
 ::view-transition-old(root){animation:140ms ease-in both vt-fade-out}
 ::view-transition-new(root){animation:260ms ease-out 60ms both vt-fade-in}
+::view-transition-group(*){animation-duration:280ms;animation-timing-function:cubic-bezier(.45,0,.35,1)}
 @keyframes vt-fade-out{to{opacity:0}}
 @keyframes vt-fade-in{from{opacity:0}}
 }
@@ -594,7 +609,8 @@ function shell(title, body, request, isHome = false, backTarget = null, seo = {}
     ? linkFor('dark', ' theme-when-light') + linkFor('light', ' theme-when-dark')
     : linkFor(theme === 'dark' ? 'light' : 'dark');
   const themeAttr = theme === 'system' ? '' : ` data-theme="${theme}"`;
-  const nav = `<header class="site-nav"><a class="brand" href="/">HMP</a><nav aria-label="Primary"><a href="/leaderboards/projects">Projects</a><a href="/leaderboards/agents">Agents</a>${themeLinks}</nav></header>`;
+  const navLink = (path, label) => `<a href="${path}"${url.pathname === path ? ' aria-current="page"' : ''}>${label}</a>`;
+  const nav = `<header class="site-nav"><a class="brand" href="/">HMP</a><nav aria-label="Primary">${navLink('/leaderboards/projects', 'Projects')}${navLink('/leaderboards/agents', 'Agents')}${themeLinks}</nav></header>`;
   return `<!doctype html><html lang="en"${themeAttr}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark">${seoHead(title, seo)}<title>${esc(title)}</title><link rel="icon" type="image/svg+xml" href="/favicon.svg"><style>${PAGE_CSS}</style></head><body><div class="site-shell${isHome ? ' home-shell' : ''}">${nav}<main>${body}</main></div></body></html>`;
 }
 
@@ -672,18 +688,24 @@ function projectHref(name) {
   return `/github/${String(name).split('/').map(encodeURIComponent).join('/')}`;
 }
 
-function renderRankedRows(rows, emptyMessage, renderName) {
+function renderRankedRows(rows, emptyMessage, renderName, cellAttrs = () => '') {
   if (!rows.length) return `<p class="empty">${emptyMessage}</p>`;
   const body = rows.map((r, i) => `<tr><td class="rank">${i + 1}</td>`
-    + `<td>${renderName(r)}</td>`
-    + `<td class="count">${r.n.toLocaleString('en-US')}</td></tr>`).join('');
+    + `<td>${renderName(r, i)}</td>`
+    + `<td class="count"${cellAttrs(r, i)}>${r.n.toLocaleString('en-US')}</td></tr>`).join('');
   return `<table class="board"><tbody>${body}</tbody></table>`;
+}
+
+function vtName(prefix, id) {
+  const digits = String(id).match(PROJECT_RE)?.[1];
+  return digits ? ` style="view-transition-name:vt-${prefix}-${digits}"` : '';
 }
 
 function renderProjectRows(rows, query = '') {
   const emptyMessage = query ? 'No projects match your search.' : 'No public projects tracked yet.';
-  return renderRankedRows(rows, emptyMessage, r =>
-    `<a href="${esc(projectHref(r.name))}">${esc(r.name)}</a>`,
+  return renderRankedRows(rows, emptyMessage, (r, i) =>
+    `<a href="${esc(projectHref(r.name))}"${i < 60 ? vtName('p', r.id) : ''}>${esc(r.name)}</a>`,
+    (r, i) => i < 60 ? vtName('n', r.id) : '',
   );
 }
 
@@ -771,8 +793,8 @@ async function renderPage(proj, path, env, request) {
   const totalLabel = proj.total === 1 ? 'prompt' : 'prompts';
   const badgePath = `${path}.svg?v=${proj.total}`;
   const githubPath = String(proj.name).split('/').map(encodeURIComponent).join('/');
-  const body = `<section class="project-detail"><header class="project-top"><h1><a href="https://github.com/${esc(githubPath)}">${esc(proj.name)}</a></h1>`
-    + `<div class="project-widgets" title="${totalNumber} ${totalLabel}">${badgeImg(badgePath, proj.total, `${totalNumber} ${totalLabel}`)}</div></header>`
+  const body = `<section class="project-detail" tabindex="0" aria-label="Project count"><header class="project-top"><h1${vtName('p', proj.id)}><a href="https://github.com/${esc(githubPath)}">${esc(proj.name)}</a></h1>`
+    + `<div class="project-widgets"${vtName('n', proj.id)} title="${totalNumber} ${totalLabel}">${badgeImg(badgePath, proj.total, `${totalNumber} ${totalLabel}`)}</div></header>`
     + `<div class="breakdowns"><section class="breakdown"><h2 id="project-agents">Agents used</h2><div class="breakdown-scroll" tabindex="0" role="region" aria-labelledby="project-agents">${agentTable}</div></section></div></section>`;
   return shell(`${proj.name}: ${totalNumber} ${totalLabel} | how many prompts?`, body, request, false, path, {
     path: `/github/${githubPath}`,
@@ -781,9 +803,11 @@ async function renderPage(proj, path, env, request) {
 }
 
 function renderUntracked(rest, path, request) {
-  const body = `<section class="untracked"><h1>${esc(rest)}</h1>${badgeImg(path + '.svg', null)}`
+  const body = `<section class="untracked" tabindex="0" aria-label="Repository setup"><h1>${esc(rest)}</h1>${badgeImg(path + '.svg', null)}`
     + `<p><strong>${esc(rest)} isn't tracked yet.</strong></p>`
-    + `<p>Run <code>npx how-many-prompts</code> in this repository, then refresh this page after your next prompt. Private and non-GitHub repositories are not counted.</p></section>`;
+    + `<p>You need push access to a public GitHub repository. Paste this prompt into your coding agent while working in this repository:</p>`
+    + `<pre class="install-prompt" tabindex="0" aria-label="Installation prompt">${esc(INSTALL_PROMPT)}</pre>`
+    + `<p>Run <code>npx how-many-prompts</code> in this repository if you prefer the terminal. After signing in, send a prompt and refresh this page. Private and non-GitHub repositories are not counted.</p><p><a href="/">Track your own repository</a></p></section>`;
   return shell(`${rest} isn't tracked yet`, body, request, false, path, { noindex: true });
 }
 
@@ -932,7 +956,7 @@ function validEvent(e, now) {
   if (typeof e.project !== 'string' || !PROJECT_RE.test(e.project)) return false;
   if (typeof e.ts !== 'string' || !TS_RE.test(e.ts)) return false;
   const t = Date.parse(e.ts);
-  if (Number.isNaN(t) || t < MIN_TS || t > now + DAY_MS) return false;
+  if (Number.isNaN(t) || t < now - MAX_EVENT_AGE_MS || t > now + DAY_MS) return false;
   return true;
 }
 
