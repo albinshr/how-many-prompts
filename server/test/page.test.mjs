@@ -325,6 +325,22 @@ describe('leaderboards', () => {
 });
 
 describe('home and HEAD', () => {
+  it('keeps the same single-row primary header on every page', async () => {
+    await addProject('github:8896', 'o/header', 'github:o/header', 1);
+    let header;
+    for (const path of ['/', '/leaderboards/projects', '/leaderboards/agents', '/github/o/header', '/privacy']) {
+      const html = await (await get(path)).text();
+      const current = html.match(/<header class="site-nav">[\s\S]*?<\/header>/)[0];
+      const normalized = current.replace(/back=[^" ]*/g, 'back=page');
+      header ??= normalized;
+      expect(normalized).toBe(header);
+      expect(html).toContain('.site-nav nav{flex:1;display:flex;align-items:center;gap:4px}');
+      expect(html).toContain('.site-nav nav .theme-link{margin-left:auto}');
+      expect(html).not.toContain('.home-shell .site-nav');
+      expect(html).not.toContain('flex-basis:100%');
+    }
+  });
+
   it('keeps the install content reachable in short mobile viewports without scripts', async () => {
     const res = await get('/');
     const html = await res.text();

@@ -345,7 +345,8 @@ code{font-family:var(--mono)}
 .home-shell{padding-bottom:0}
 .site-nav{min-height:64px;display:flex;align-items:center;justify-content:space-between;gap:20px;border-bottom:1px solid var(--line)}
 .brand{font-weight:750;text-decoration:none;white-space:nowrap}
-.site-nav nav{display:flex;align-items:center;gap:4px}
+.site-nav nav{flex:1;display:flex;align-items:center;gap:4px}
+.site-nav nav .theme-link{margin-left:auto}
 .site-nav nav a{display:inline-flex;align-items:center;min-height:40px;padding:0 10px;color:var(--muted);text-decoration:none}
 .site-nav nav a:hover{color:var(--ink)}
 .muted{color:var(--muted)}
@@ -460,13 +461,8 @@ td{padding:8px 12px 8px 0;border-top:1px solid var(--line);vertical-align:middle
 td{padding-top:8px;padding-bottom:8px}
 }
 @media (max-width:420px){
-.site-nav{min-height:0;flex-wrap:wrap;row-gap:0;padding:8px 0}
-.site-nav nav{flex:none;flex-basis:100%;margin-left:-7px}
-.site-nav nav a{min-height:34px}
-.site-nav nav .theme-link{margin-left:auto}
-.home-shell .site-nav{min-height:56px;flex-wrap:nowrap;padding:0}
-.home-shell .site-nav nav{flex:1;flex-basis:auto;margin-left:0;justify-content:flex-end}
-.home-shell .site-nav nav a{min-height:40px;padding:0 6px;font-size:14px}
+.site-nav{min-height:56px}
+.site-nav nav a{min-height:40px;padding:0 6px;font-size:14px}
 .home{gap:10px;padding:8px 0}
 .home h1{font-size:clamp(34px,11vw,48px)}
 .install-label{margin-bottom:6px;font-size:14px}
