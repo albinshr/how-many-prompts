@@ -109,16 +109,16 @@ node scripts/load-test-staging.mjs \
 
 The validated smoke run passed with 100 counted events, 10 of 10 ingest requests returning 200, matching dedupe rows, count rows, project totals, and global usage, and no harness failures. A cap-boundary smoke with staging usage seeded at 249,950 also passed: exactly five batches returned 200, five returned 429, 50 events counted, and global usage ended at 250,000. Initial project reads can return 404 until the first counted event makes a synthetic project tracked.
 
-Full cap-crossing run after Workers Paid is active:
+Full cap-crossing run after Workers Paid is active. Use `--dry-run` first to inspect the planned shape:
 
 ```bash
 node scripts/load-test-staging.mjs \
   --url https://how-many-prompts-staging.howmanyprompts.workers.dev \
-  --users 150 --events-per-user 1800 --concurrency 40 --readers 4 \
+  --users 1000 --events-per-user 270 --concurrency 40 --readers 4 \
   --reset --stale-seen 10000 --confirm-paid-load
 ```
 
-That shape sends 270,000 valid event attempts in batches of 10. It should accept exactly 250,000 events and return 429 for the remaining 2,000 batches if no other staging ingest traffic happens during the run. `--events-per-user` must be a multiple of 10 and at most 2,000 so contributor-cap failures do not confound global-cap results. Do not run the full shape on Workers Free: D1 write limits make the result unrepresentative and can consume the daily free allowance. `--reset` deletes only staging `ingest_usage` rows. Database operations are hard-coded to `hmp-staging` through `wrangler.staging.toml`, and HTTP traffic is locked to the staging workers.dev host unless deliberately overridden.
+That shape simulates 1,000 installs and sends 270,000 valid event attempts in batches of 10. It should accept exactly 250,000 events and return 429 for the remaining 2,000 batches if no other staging ingest traffic happens during the run. `--events-per-user` must be a multiple of 10 and at most 2,000 so contributor-cap failures do not confound global-cap results. Do not run the full shape on Workers Free: D1 write limits make the result unrepresentative and can consume the daily free allowance. `--reset` deletes only staging `ingest_usage` rows. Database operations are hard-coded to `hmp-staging` through `wrangler.staging.toml`, and HTTP traffic is locked to the staging workers.dev host unless deliberately overridden.
 
 The output must show matching counted events, accepted events, dedupe rows, count rows, project totals, and exact 200/429 batch counts. It reports client-observed wall latency, status mix, throughput, and a lower bound for D1 row writes. Use Workers observability during the run for server-side CPU time and trace-level D1 errors. The harness does not retry 429 responses; queue retention for 429 is covered by CLI tests.
 

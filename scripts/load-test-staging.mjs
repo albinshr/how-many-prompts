@@ -155,13 +155,16 @@ async function main() {
   }
   if (!eventsPerUser) throw new Error('--events-per-user is required');
   if (!users || !projectsCount || !concurrency || !timeoutMs) throw new Error('--users, --projects, --concurrency, and --timeout-ms must be positive');
+  if (readers > 20) throw new Error('--readers must stay at or below 20');
+  if (readDelayMs < 50) throw new Error('--read-delay-ms must be at least 50');
   if (eventsPerUser > 2000) throw new Error('--events-per-user must stay at or below 2000 so contributor-cap 429s do not confound global-cap results');
   if (eventsPerUser % BATCH_SIZE !== 0) throw new Error('--events-per-user must be a multiple of 10 so expected batch outcomes are exact');
 
   const totalEvents = users * eventsPerUser;
   if (!Number.isSafeInteger(totalEvents)) throw new Error('total event count must be a safe integer');
-  if ((totalEvents >= 10_000 || staleSeen >= 1000) && !args['confirm-paid-load']) {
-    throw new Error(`refusing this write shape without --confirm-paid-load; run large tests only after Workers Paid is active`);
+  const seedWriteRows = projectsCount + users * 2 + staleSeen;
+  if ((totalEvents >= 10_000 || seedWriteRows >= 1000) && !args['confirm-paid-load']) {
+    throw new Error('refusing this write shape without --confirm-paid-load; run large tests only after Workers Paid is active');
   }
   if (totalEvents > GLOBAL_DAILY_EVENT_LIMIT && !args.reset) {
     throw new Error('cap-crossing runs require --reset so global-cap expectations are exact');
@@ -171,8 +174,9 @@ async function main() {
     console.log(JSON.stringify({
       dryRun: true, target: target.origin, users, projects: projectsCount, eventsPerUser,
       totalEvents, requests: totalEvents / BATCH_SIZE, concurrency, readers,
-      expectedAccepted: Math.min(totalEvents, GLOBAL_DAILY_EVENT_LIMIT) / BATCH_SIZE,
-      expected429: Math.max(0, totalEvents - GLOBAL_DAILY_EVENT_LIMIT) / BATCH_SIZE,
+      expectedAcceptedEvents: Math.min(totalEvents, GLOBAL_DAILY_EVENT_LIMIT),
+      expected200Batches: Math.min(totalEvents, GLOBAL_DAILY_EVENT_LIMIT) / BATCH_SIZE,
+      expected429Batches: Math.max(0, totalEvents - GLOBAL_DAILY_EVENT_LIMIT) / BATCH_SIZE,
       note: 'Expected statuses assume an empty daily usage budget. No requests or D1 commands were sent.',
     }, null, 2));
     return;
@@ -413,7 +417,7 @@ async function main() {
     reads: {
       statuses: readStatuses,
       requests: readLatencies.length + (readStatuses.network_error ?? 0),
-      errors: Object.entries(readStatuses).reduce((sum, [status, n]) => sum + (status === '200' ? 0 : n), 0),
+      errors: Object.entries(readStatuses).reduce((sum, [status, n]) => sum + (status === '200' || status === '404' ? 0 : n), 0),
       latencyMs: {
         p50: percentile(readLatencies, 50),
         p95: percentile(readLatencies, 95),
