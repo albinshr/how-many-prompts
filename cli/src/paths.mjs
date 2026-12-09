@@ -13,7 +13,8 @@ export const KEYCHAIN_SERVICE = e.HMP_KEYCHAIN_SERVICE ?? 'how-many-prompts';
 export const NO_SYNC = e.HMP_NO_SYNC === '1';
 export const NO_BROWSER = e.HMP_NO_BROWSER === '1';
 export const ALLOW_INSECURE_HTTP = e.HMP_ALLOW_INSECURE_HTTP === '1';
-export const DEVICE_POLL_MS = e.HMP_DEVICE_POLL_MS ? Number(e.HMP_DEVICE_POLL_MS) : null;
+export const DEVICE_POLL_MS = Number.isFinite(Number(e.HMP_DEVICE_POLL_MS)) && Number(e.HMP_DEVICE_POLL_MS) > 0
+  ? Number(e.HMP_DEVICE_POLL_MS) : null;
 
 export const file = name => path.join(HOME, name);
 

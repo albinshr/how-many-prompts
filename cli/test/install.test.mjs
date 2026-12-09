@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { spawn, execFileSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const BIN = fileURLToPath(new URL('../bin/hmp.mjs', import.meta.url));
@@ -184,7 +184,7 @@ describe('install', () => {
   test('windsurf-legacy only without devin dir', async () => {
     const h = tmpHome();
     fs.mkdirSync(path.join(h.home, '.codeium/windsurf'), { recursive: true });
-    let r = await run([], { env: env(h), cwd: h.home });
+    await run([], { env: env(h), cwd: h.home });
     assert.ok(exists(h, '.codeium/windsurf/hooks.json'));
     const d = JSON.parse(rd(h, '.codeium/windsurf/hooks.json'));
     assert.equal(d.hooks.pre_user_prompt.length, 1);
@@ -192,7 +192,7 @@ describe('install', () => {
 
     fs.mkdirSync(path.join(h.home, '.config/devin'), { recursive: true });
     const orig = rd(h, '.codeium/windsurf/hooks.json');
-    r = await run([], { env: env(h), cwd: h.home });
+    const r = await run([], { env: env(h), cwd: h.home });
     assert.ok(r.stdout.includes('windsurf-legacy: skipped'));
     assert.equal(rd(h, '.codeium/windsurf/hooks.json'), orig);
   });

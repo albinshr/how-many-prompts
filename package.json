@@ -10,8 +10,14 @@
     "node": ">=24.22.2"
   },
   "scripts": {
-    "test": "node --test 'shared/**/*.test.mjs' 'scripts/**/*.test.mjs' && npm -w server test && npm -w cli test",
+    "lint": "eslint .",
+    "test": "npm run lint && node --test 'shared/**/*.test.mjs' 'scripts/**/*.test.mjs' && npm -w server test && npm -w cli test",
     "check:transport": "node scripts/check-transport.mjs",
     "release:check": "node scripts/check-release.mjs && npm test && npm audit --audit-level=high && npm audit signatures && npm -w server run check:deploy && npm pack --workspace cli --dry-run"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.16.0",
+    "globals": "^17.15.0"
   }
 }

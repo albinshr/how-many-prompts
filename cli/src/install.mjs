@@ -117,7 +117,7 @@ export function installHooks() {
       continue;
     }
     const existed = fs.existsSync(p);
-    let raw = null; let data = null;
+    let raw = null; let data;
     if (existed) {
       raw = fs.readFileSync(p, 'utf8');
       try { data = JSON.parse(raw); } catch {
@@ -215,7 +215,7 @@ export function uninstallHooks() {
     const exists = fs.existsSync(p);
     if (!exists && !backup) { console.log(`${t.agent}: nothing to remove`); continue; }
     const raw = exists ? fs.readFileSync(p, 'utf8') : null;
-    let data = null;
+    let data;
     try { data = raw && JSON.parse(raw); } catch { data = null; }
     if (!data || typeof data !== 'object') {
       if (!exists) console.log(`${t.agent}: nothing to remove`);
