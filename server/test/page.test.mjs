@@ -1,5 +1,6 @@
 import { env, SELF } from 'cloudflare:test';
 import { describe, it, expect, beforeEach } from 'vitest';
+import worker from '../src/index.mjs';
 
 let testOrigin = 'https://x';
 let testIndex = 0;
@@ -32,6 +33,101 @@ beforeEach(async () => {
   ]);
 });
 
+describe('favicon', () => {
+  it('links the shared icon from every page', async () => {
+    for (const path of ['/', '/privacy', '/leaderboards/agents', '/leaderboards/projects']) {
+      const res = await get(path);
+      expect(await res.text()).toContain('<link rel="icon" type="image/svg+xml" href="/favicon.svg">');
+      expect(res.headers.get('Content-Security-Policy')).toContain("script-src 'none'");
+    }
+  });
+
+  it('serves a cacheable SVG for GET and matching headers for HEAD', async () => {
+    const res = await get('/favicon.svg');
+    expect(res.status).toBe(200);
+    expect(res.headers.get('Content-Type')).toBe('image/svg+xml');
+    expect(res.headers.get('Cache-Control')).toBe('public, max-age=86400, s-maxage=86400');
+    expect(res.headers.get('X-Content-Type-Options')).toBe('nosniff');
+    const svg = await res.text();
+    expect(svg).toContain('viewBox="0 0 32 32"');
+    expect(svg).toContain('#6E44FF');
+    expect(svg).not.toContain('<script');
+    const head = await SELF.fetch(`${testOrigin}/favicon.svg`, { method: 'HEAD' });
+    expect(head.status).toBe(200);
+    expect([...head.headers]).toEqual([...res.headers]);
+    expect(await head.text()).toBe('');
+  });
+});
+
+describe('search engines', () => {
+  it('home leads with the searched phrase and describes the tool', async () => {
+    const html = await (await get('/')).text();
+    expect(html).toContain('<title>how many prompts? Count the AI prompts behind your GitHub repo</title>');
+    expect(html).toMatch(/<meta name="description" content="how many prompts\? [^"]*README badge[^"]*">/);
+    expect(html).toContain('<link rel="canonical" href="https://howmanyprompts.dev/">');
+    expect(html).toContain('<meta property="og:title" content="how many prompts? Count the AI prompts behind your GitHub repo">');
+    expect(html).toContain('<meta property="og:url" content="https://howmanyprompts.dev/">');
+    expect(html).toContain('<meta property="og:site_name" content="how many prompts?">');
+    expect(html).toContain('<meta name="twitter:card" content="summary">');
+    expect(html).not.toContain('name="robots"');
+    const ld = html.match(/<script type="application\/ld\+json">(.*?)<\/script>/);
+    const data = JSON.parse(ld[1]);
+    expect(data['@graph'].map(node => node['@type'])).toEqual(['WebSite', 'SoftwareApplication']);
+    expect(data['@graph'][0].name).toBe('how many prompts?');
+    expect(html.match(/<script/g)).toHaveLength(1);
+  });
+
+  it('pages get their own description and canonical URL', async () => {
+    await addProject('github:4242', 'Owner/Seo', 'github:owner/seo', 7);
+    await addCount('github:4242', day(0), 'codex', 7);
+    const project = await (await get('/github/owner/seo?ref=x')).text();
+    expect(project).toContain('<link rel="canonical" href="https://howmanyprompts.dev/github/Owner/Seo">');
+    expect(project).toContain('<meta name="description" content="Owner/Seo has 7 AI prompts counted by how many prompts?, broken down by coding agent.">');
+    expect(project).not.toContain('<script');
+    const privacy = await (await get('/privacy')).text();
+    expect(privacy).toContain('<link rel="canonical" href="https://howmanyprompts.dev/privacy">');
+    const board = await (await get('/leaderboards/projects?window=week')).text();
+    expect(board).toContain('<link rel="canonical" href="https://howmanyprompts.dev/leaderboards/projects">');
+    expect(board).not.toContain('name="robots"');
+  });
+
+  it('keeps search results and untracked repos out of the index', async () => {
+    const search = await (await get('/leaderboards/projects?q=abc')).text();
+    expect(search).toContain('<meta name="robots" content="noindex">');
+    await mock('/repos/ghost/seo', 404, {});
+    const untracked = await (await get('/github/ghost/seo')).text();
+    expect(untracked).toContain('<meta name="robots" content="noindex">');
+    expect(untracked).not.toContain('rel="canonical"');
+  });
+
+  it('robots.txt points to the sitemap on production and blocks other hosts', async () => {
+    const res = await SELF.fetch('https://howmanyprompts.dev/robots.txt');
+    expect(res.status).toBe(200);
+    expect(res.headers.get('Content-Type')).toBe('text/plain; charset=utf-8');
+    const text = await res.text();
+    expect(text).toContain('User-agent: *\nAllow: /\n');
+    expect(text).toContain('Disallow: /theme/');
+    expect(text).toContain('Disallow: /api/');
+    expect(text).toContain('Sitemap: https://howmanyprompts.dev/sitemap.xml');
+    const staging = await (await get('/robots.txt')).text();
+    expect(staging).toBe('User-agent: *\nDisallow: /\n');
+  });
+
+  it('sitemap lists static pages and tracked projects only', async () => {
+    await addProject('github:4343', 'Owner/Mapped', 'github:owner/mapped', 3);
+    await addProject('github:4344', 'o/empty', 'github:o/empty', 0);
+    const res = await get('/sitemap.xml');
+    expect(res.status).toBe(200);
+    expect(res.headers.get('Content-Type')).toBe('application/xml; charset=utf-8');
+    const xml = await res.text();
+    expect(xml).toContain('<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">');
+    for (const path of ['/', '/privacy', '/leaderboards/projects', '/leaderboards/agents', '/github/Owner/Mapped']) {
+      expect(xml).toContain(`<loc>https://howmanyprompts.dev${path}</loc>`);
+    }
+    expect(xml).not.toContain('o/empty');
+  });
+});
+
 describe('project page', () => {
   it('tracked page: widgets plus agent breakdown', async () => {
     await addProject('github:555', 'Owner/Page', 'github:owner/page', 1342);
@@ -47,7 +143,7 @@ describe('project page', () => {
     expect(res.headers.get('Content-Security-Policy')).toContain("script-src 'none'");
     expect(res.headers.get('Referrer-Policy')).toBe('no-referrer');
     const html = await res.text();
-    expect(html).toContain('<title>Owner/Page: 1,342 prompts</title>');
+    expect(html).toContain('<title>Owner/Page: 1,342 prompts | how many prompts?</title>');
     expect(html).toContain('class="project-detail"');
     expect(html).toContain('class="project-widgets"');
     expect(html).toContain('class="breakdowns"');
@@ -147,7 +243,7 @@ describe('project page', () => {
 });
 
 describe('leaderboards', () => {
-  it('projects default to this month and rank by recent prompts', async () => {
+  it('projects default to today and rank by recent prompts', async () => {
     await addProject('github:9101', 'o/leader-old', 'github:o/leader-old', 100);
     await addProject('github:9102', 'o/leader-new', 'github:o/leader-new', 50);
     await addCount('github:9101', day(0), 'claude-code', 5);
@@ -157,8 +253,8 @@ describe('leaderboards', () => {
     expect(res.status).toBe(200);
     expect(res.headers.get('Content-Type')).toBe('text/html; charset=utf-8');
     const html = await res.text();
-    expect(html).toContain('<title>Projects leaderboard</title>');
-    expect(html).toContain('aria-current="page">this month</a>');
+    expect(html).toContain('<title>Projects | how many prompts?</title>');
+    expect(html).toContain('aria-current="page">today</a>');
     const newer = html.indexOf('o/leader-new');
     const older = html.indexOf('o/leader-old');
     expect(newer).toBeGreaterThan(-1);
@@ -269,7 +365,7 @@ describe('leaderboards', () => {
     const res = await get('/leaderboards/agents');
     expect(res.status).toBe(200);
     const html = await res.text();
-    expect(html).toContain('<title>Agents leaderboard</title>');
+    expect(html).toContain('<title>Agents | how many prompts?</title>');
     const codex = html.indexOf('Codex');
     const gemini = html.indexOf('Gemini CLI');
     expect(codex).toBeGreaterThan(-1);
@@ -303,14 +399,14 @@ describe('leaderboards', () => {
     expect(html).not.toContain('href="/leaderboards/users"');
   });
 
-  it('leaderboards index redirects to projects and unknown windows use this month', async () => {
+  it('leaderboards index redirects to projects and unknown windows use today', async () => {
     const redirect = await SELF.fetch('https://x/leaderboards?window=week', { redirect: 'manual' });
     expect(redirect.status).toBe(308);
     expect(redirect.headers.get('Location')).toBe('https://x/leaderboards/projects?window=week');
 
     const res = await get('/leaderboards/projects?window=bad');
     expect(res.status).toBe(200);
-    expect(await res.text()).toContain('aria-current="page">this month</a>');
+    expect(await res.text()).toContain('aria-current="page">today</a>');
   });
 
   it('legacy 7d and 30d windows map to week and month', async () => {
@@ -321,6 +417,59 @@ describe('leaderboards', () => {
     expect((await week.text())).toContain('aria-current="page">this week</a>');
     const month = await get('/leaderboards/projects?window=30d');
     expect((await month.text())).toContain('aria-current="page">this month</a>');
+  });
+});
+
+describe('private projects', () => {
+  const runScheduled = async () => {
+    const pending = [];
+    await worker.scheduled(null, env, { waitUntil: p => pending.push(p) });
+    await Promise.all(pending);
+  };
+
+  it('a repository made private disappears during ingest', async () => {
+    await addProject('github:9301', 'o/gone-private', 'github:o/gone-private', 9);
+    await addCount('github:9301', day(0), 'codex', 9);
+
+    await mock('/repositories/9301', 200, {
+      id: 9301, full_name: 'o/gone-private', private: true, permissions: { push: true },
+    });
+    const res = await post([{
+      project: 'github:9301', agent: 'codex',
+      turn_id: 'a'.repeat(64), ts: new Date().toISOString(),
+    }]);
+    expect(await res.json()).toEqual({ counted: 0, duplicate: 0, denied: 1, invalid: 0 });
+
+    const board = await (await get('/leaderboards/projects?window=all')).text();
+    expect(board).not.toContain('o/gone-private');
+    const sitemap = await (await get('/sitemap.xml')).text();
+    expect(sitemap).not.toContain('o/gone-private');
+    await mock('/repos/o/gone-private', 404, {});
+    const page = await get('/github/o/gone-private');
+    expect(page.status).toBe(404);
+    expect(await env.DB.prepare('SELECT name FROM projects WHERE id = ?').bind('github:9301').first())
+      .toMatchObject({ name: null });
+  });
+
+  it('scheduled revalidation hides private or deleted repositories and follows renames', async () => {
+    await addProject('github:9401', 'o/went-private', 'github:o/went-private', 8);
+    await addProject('github:9402', 'o/before-rename', 'github:o/before-rename', 6);
+    await addCount('github:9401', day(0), 'codex', 8);
+    await addCount('github:9402', day(0), 'codex', 6);
+    await mock('/repositories/9401', 404, {});
+    await mock('/repositories/9402', 200, { id: 9402, full_name: 'o/after-rename', private: false });
+
+    await runScheduled();
+
+    const board = await (await get('/leaderboards/projects?window=all')).text();
+    expect(board).not.toContain('o/went-private');
+    expect(board).toContain('o/after-rename');
+    expect(board).not.toContain('o/before-rename');
+    const sitemap = await (await get('/sitemap.xml')).text();
+    expect(sitemap).not.toContain('o/went-private');
+    await mock('/repos/o/went-private', 404, {});
+    const page = await get('/github/o/went-private');
+    expect(page.status).toBe(404);
   });
 });
 
@@ -349,7 +498,7 @@ describe('home and HEAD', () => {
     expect(html).toContain('<section class="home" tabindex="0" aria-labelledby="home-title">');
     expect(html).toMatch(/\.home\{[^}]*justify-content:safe center/);
     expect(html).toContain('.home>*{flex:none}');
-    expect(html).not.toContain('<script');
+    expect(html.replace(/<script type="application\/ld\+json">.*?<\/script>/, '')).not.toContain('<script');
   });
 
   it('follows the OS theme by default and manual preferences round-trip without scripts', async () => {
@@ -467,7 +616,7 @@ describe('home and HEAD', () => {
     expect(res.headers.get('Strict-Transport-Security')).toContain('includeSubDomains');
     expect(res.headers.get('Permissions-Policy')).toContain('camera=()');
     const html = await res.text();
-    expect(html).toContain('<title>Privacy</title>');
+    expect(html).toContain('<title>Privacy | how many prompts?</title>');
     expect(html).toContain('Prompt text is never uploaded.');
     expect(html).toContain('expire after 24 hours');
     expect(html).toContain('Turn dedupe hashes for 90 days');

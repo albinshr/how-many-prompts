@@ -20,6 +20,26 @@ const SEEN_PRUNE_MAX_BATCHES = 100;
 const CACHE_RETENTION_MS = DAY_MS;
 const INVALID_TOKEN_CACHE_MS = 30 * 60 * 1000;
 const INSTALL_PROMPT = 'Install how-many-prompts in this repository. Run `npx how-many-prompts` in the repo root and follow what it prints. If GitHub sign-in appears, show me the URL and code and wait. When it prints the README badge snippet, add it near the top of README.md.';
+const SITE_URL = 'https://howmanyprompts.dev';
+const SITE_NAME = 'how many prompts?';
+const SITE_DESCRIPTION = 'how many prompts? adds a README badge that counts the AI prompts behind your public GitHub repo. Works with Claude Code, Codex, Cursor, Devin, and Gemini CLI. Prompt text never leaves your computer.';
+const HOME_TITLE = 'how many prompts? Count the AI prompts behind your GitHub repo';
+const HOME_JSON_LD = {
+  '@context': 'https://schema.org',
+  '@graph': [
+    { '@type': 'WebSite', name: SITE_NAME, alternateName: ['how many prompts', 'howmanyprompts', 'hmp'], url: `${SITE_URL}/` },
+    {
+      '@type': 'SoftwareApplication',
+      name: SITE_NAME,
+      applicationCategory: 'DeveloperApplication',
+      operatingSystem: 'macOS, Linux, Windows',
+      description: SITE_DESCRIPTION,
+      url: `${SITE_URL}/`,
+      downloadUrl: 'https://www.npmjs.com/package/how-many-prompts',
+      offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
+    },
+  ],
+};
 
 const TRANSPORT_SECURITY_HEADERS = {
   'Strict-Transport-Security': 'max-age=31536000; includeSubDomains; preload',
@@ -49,6 +69,7 @@ const JSON_SECURITY_HEADERS = {
   ...TRANSPORT_SECURITY_HEADERS,
 };
 
+const FAVICON = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#6E44FF"/><path fill="#fff" d="M9 7h14a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3h-9l-6 4v-4a3 3 0 0 1-2-3V10a3 3 0 0 1 3-3Z"/><path d="m13 12 4 3-4 3" fill="none" stroke="#4A2AA8" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 const BADGE_STYLES = new Set(['flat', 'flat-square', 'for-the-badge']);
 
 function cacheKey(url, params = []) {
@@ -109,6 +130,44 @@ export async function pruneStorage(env, now = Date.now()) {
   }
 }
 
+const REVALIDATE_BATCH = 100;
+
+// Clearing name/name_lc hides a project: leaderboards, sitemap, project pages,
+// and badges all gate on a public name. The name is restored automatically when
+// GitHub reports the repository public again (ingest upsert or repo lookup).
+export async function revalidateProjects(env) {
+  const { results: rows } = await env.DB.prepare(
+    'SELECT id FROM projects WHERE name IS NOT NULL ORDER BY RANDOM() LIMIT ?',
+  ).bind(REVALIDATE_BATCH).all();
+  for (const row of rows) {
+    const id = row.id.match(PROJECT_RE)?.[1];
+    if (!id) continue;
+    let res;
+    try {
+      const headers = { 'User-Agent': 'how-many-prompts', Accept: 'application/vnd.github+json' };
+      if (env.GITHUB_TOKEN) headers.Authorization = `Bearer ${env.GITHUB_TOKEN}`;
+      res = await fetch(`https://api.github.com/repositories/${id}`, { headers });
+    } catch {
+      continue;
+    }
+    if (res.status === 404) {
+      await hideProject(env, row.id);
+    } else if (res.ok) {
+      const body = await res.json();
+      if (body.private) {
+        await hideProject(env, row.id);
+      } else if (body.full_name) {
+        await env.DB.prepare('UPDATE projects SET name = ?, name_lc = ? WHERE id = ?')
+          .bind(body.full_name, `github:${body.full_name.toLowerCase()}`, row.id).run();
+      }
+    }
+  }
+}
+
+function hideProject(env, id) {
+  return env.DB.prepare('UPDATE projects SET name = NULL, name_lc = NULL WHERE id = ?').bind(id).run();
+}
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
@@ -116,6 +175,11 @@ export default {
     if (request.method === 'GET' || head) {
       let res;
       if (url.pathname === '/theme/dark' || url.pathname === '/theme/light') res = themeRedirect(request);
+      else if (url.pathname === '/favicon.svg') res = new Response(FAVICON, {
+        headers: { ...SVG_SECURITY_HEADERS, 'Content-Type': 'image/svg+xml', 'Cache-Control': cacheControl(86400) },
+      });
+      else if (url.pathname === '/robots.txt') res = getRobots(url);
+      else if (url.pathname === '/sitemap.xml') res = await getSitemap(env);
       else if (url.pathname === '/') res = await getHome(request, env, ctx);
       else if (url.pathname === '/privacy') res = await getPrivacy(request, env, ctx);
       else if (url.pathname === '/leaderboards') {
@@ -135,7 +199,7 @@ export default {
   },
 
   async scheduled(event, env, ctx) {
-    ctx.waitUntil(pruneStorage(env, Date.now()));
+    ctx.waitUntil(Promise.all([pruneStorage(env, Date.now()), revalidateProjects(env)]));
   },
 };
 
@@ -157,7 +221,7 @@ async function getHome(request, env, ctx) {
     + `<div class="install"><p class="install-label">Paste this prompt into your coding agent</p><pre class="install-prompt">${esc(INSTALL_PROMPT)}</pre><p class="direct-install">or run <code>npx how-many-prompts</code></p></div>`
     + `<div class="home-bottom"><div class="widget-demo"><p class="widget-label">The badge it adds to your README</p><a class="tool-proof" href="/github/albinshr/how-many-prompts">${badgeImg(badgePath, homeCount)}</a></div>`
     + `<div class="privacy"><p><strong>Your prompts stay on your computer.</strong> hmp uploads that a prompt happened, never what it said. <a href="/privacy">Details</a>.</p><dl class="data-facts"><div><dt>Never uploaded</dt><dd>Prompt text, code, or files.</dd></div><div><dt>Published counts</dt><dd>A count per public repository id and name, agent, and UTC day. Counts have no user identity.</dd></div><div><dt>Deleted automatically</dt><dd>Turn ID hashes, never hashes of prompt text, after 90 days. Your numeric GitHub user id, SHA-512 token hash, and push-access check after 24 hours, or 30 minutes for an invalid token. Rate-limit counts after the UTC day ends.</dd></div></dl></div></div></section>`;
-  const res = new Response(shell('how many prompts?', body, request, true, '/'), {
+  const res = new Response(shell(HOME_TITLE, body, request, true, '/', { path: '/', jsonLd: HOME_JSON_LD }), {
     headers: {
       'Content-Type': 'text/html; charset=utf-8',
       'Cache-Control': control,
@@ -167,6 +231,29 @@ async function getHome(request, env, ctx) {
   });
   ctx.waitUntil(cache.put(key, res.clone()));
   return res;
+}
+
+function getRobots(url) {
+  const body = url.hostname === new URL(SITE_URL).hostname
+    ? `User-agent: *\nAllow: /\nDisallow: /theme/\nDisallow: /api/\n\nSitemap: ${SITE_URL}/sitemap.xml\n`
+    : 'User-agent: *\nDisallow: /\n';
+  return new Response(body, {
+    headers: { ...BASE_SECURITY_HEADERS, 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': cacheControl(3600) },
+  });
+}
+
+async function getSitemap(env) {
+  const { results } = await env.DB.prepare(
+    'SELECT name, updated_at FROM projects WHERE total > 0 AND name IS NOT NULL ORDER BY total DESC, name_lc ASC LIMIT 5000',
+  ).all();
+  const entry = (path, updatedAt) => `<url><loc>${esc(SITE_URL + path)}</loc>`
+    + (updatedAt ? `<lastmod>${new Date(updatedAt).toISOString().slice(0, 10)}</lastmod>` : '') + '</url>';
+  const urls = ['/', '/leaderboards/projects', '/leaderboards/agents', '/privacy'].map(path => entry(path))
+    .concat(results.map(r => entry(`/github/${String(r.name).split('/').map(encodeURIComponent).join('/')}`, r.updated_at)));
+  const xml = `<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${urls.join('')}</urlset>`;
+  return new Response(xml, {
+    headers: { ...BASE_SECURITY_HEADERS, 'Content-Type': 'application/xml; charset=utf-8', 'Cache-Control': cacheControl(3600) },
+  });
 }
 
 async function getPrivacy(request, env, ctx) {
@@ -202,7 +289,10 @@ async function getPrivacy(request, env, ctx) {
     + '<p>Where data-protection law applies, hmp relies on legitimate interests in operating and securing the service. Depending on your location, you may have rights to access, correct, delete, restrict, object to, or export personal data, and the right to complain to your local data-protection authority. Most server-side identity data expires after 24 hours and is then deleted by hourly cleanup. Do not send a GitHub token or prompt text when making a request.</p>'
     + '<h2>Contact and control</h2>'
     + '<p>Use <code>hmp ignore</code> in a repository to stop counting it, <code>hmp uninstall</code> to remove hooks, and <code>hmp logout</code> to remove the local token. These commands do not remove counts already published. For privacy or security requests, open a private advisory at <a href="https://github.com/albinshr/how-many-prompts/security/advisories/new">GitHub Security Advisories</a>.</p></section>';
-  const res = new Response(shell('Privacy', body, request, false, '/privacy'), {
+  const res = new Response(shell('Privacy | how many prompts?', body, request, false, '/privacy', {
+    path: '/privacy',
+    description: 'What how many prompts? uploads, stores, and deletes. Prompt text, code, and files never leave your computer.',
+  }), {
     headers: {
       'Content-Type': 'text/html; charset=utf-8',
       'Cache-Control': control,
@@ -481,7 +571,18 @@ td{padding-top:8px;padding-bottom:8px}
 }`;
 
 
-function shell(title, body, request, isHome = false, backTarget = null) {
+function seoHead(title, { description = SITE_DESCRIPTION, path = null, noindex = false, jsonLd = null }) {
+  const url = path ? SITE_URL + path : null;
+  return `<meta name="description" content="${esc(description)}">`
+    + (noindex ? '<meta name="robots" content="noindex">' : '')
+    + (url ? `<link rel="canonical" href="${esc(url)}"><meta property="og:url" content="${esc(url)}">` : '')
+    + `<meta property="og:type" content="website"><meta property="og:site_name" content="${SITE_NAME}">`
+    + `<meta property="og:title" content="${esc(title)}"><meta property="og:description" content="${esc(description)}">`
+    + '<meta name="twitter:card" content="summary">'
+    + (jsonLd ? `<script type="application/ld+json">${JSON.stringify(jsonLd).replace(/</g, '\\u003c')}</script>` : '');
+}
+
+function shell(title, body, request, isHome = false, backTarget = null, seo = {}) {
   const theme = themeMode(request);
   const url = new URL(request.url);
   const back = encodeURIComponent(backTarget ?? url.pathname + url.search);
@@ -494,7 +595,7 @@ function shell(title, body, request, isHome = false, backTarget = null) {
     : linkFor(theme === 'dark' ? 'light' : 'dark');
   const themeAttr = theme === 'system' ? '' : ` data-theme="${theme}"`;
   const nav = `<header class="site-nav"><a class="brand" href="/">HMP</a><nav aria-label="Primary"><a href="/leaderboards/projects">Projects</a><a href="/leaderboards/agents">Agents</a>${themeLinks}</nav></header>`;
-  return `<!doctype html><html lang="en"${themeAttr}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><meta name="description" content="Count the AI prompts behind public GitHub projects."><title>${esc(title)}</title><style>${PAGE_CSS}</style></head><body><div class="site-shell${isHome ? ' home-shell' : ''}">${nav}<main>${body}</main></div></body></html>`;
+  return `<!doctype html><html lang="en"${themeAttr}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark">${seoHead(title, seo)}<title>${esc(title)}</title><link rel="icon" type="image/svg+xml" href="/favicon.svg"><style>${PAGE_CSS}</style></head><body><div class="site-shell${isHome ? ' home-shell' : ''}">${nav}<main>${body}</main></div></body></html>`;
 }
 
 
@@ -514,7 +615,7 @@ const WINDOW_ALIASES = new Map([
 
 function windowKey(value) {
   const key = WINDOW_ALIASES.get(value) ?? value;
-  return WINDOWS.has(key) ? key : 'month';
+  return WINDOWS.has(key) ? key : 'today';
 }
 
 function cutoffFor(days) {
@@ -613,7 +714,7 @@ async function getLeaderboard(url, request, env, ctx) {
   const cache = caches.default;
   const agents = url.pathname === '/leaderboards/agents';
   const projects = !agents;
-  const win = windowKey(url.searchParams.get('window') ?? 'month');
+  const win = windowKey(url.searchParams.get('window') ?? 'today');
   const query = projects ? leaderboardQuery(url.searchParams.get('q')) : '';
   const control = cacheControl(120);
   const key = cacheKey(url, [['window', win], ['q', query || null], ['theme', themeMode(request)]]);
@@ -632,7 +733,13 @@ async function getLeaderboard(url, request, env, ctx) {
   const state = new URLSearchParams({ window: win });
   if (query) state.set('q', query);
   const backTarget = `${url.pathname}?${state.toString()}`;
-  const res = new Response(shell(title, body, request, false, backTarget), {
+  const res = new Response(shell(`${agents ? 'Agents' : 'Projects'} | how many prompts?`, body, request, false, backTarget, {
+    path: url.pathname,
+    noindex: Boolean(query),
+    description: agents
+      ? 'Which AI coding agents get the most prompts: Claude Code, Codex, Cursor, Devin, and Gemini CLI, ranked by prompts counted with how many prompts?.'
+      : 'Public GitHub repositories ranked by how many AI prompts went into them, counted with how many prompts?.',
+  }), {
     headers: {
       'Content-Type': 'text/html; charset=utf-8',
       'Cache-Control': control,
@@ -667,14 +774,17 @@ async function renderPage(proj, path, env, request) {
   const body = `<section class="project-detail"><header class="project-top"><h1><a href="https://github.com/${esc(githubPath)}">${esc(proj.name)}</a></h1>`
     + `<div class="project-widgets" title="${totalNumber} ${totalLabel}">${badgeImg(badgePath, proj.total, `${totalNumber} ${totalLabel}`)}</div></header>`
     + `<div class="breakdowns"><section class="breakdown"><h2 id="project-agents">Agents used</h2><div class="breakdown-scroll" tabindex="0" role="region" aria-labelledby="project-agents">${agentTable}</div></section></div></section>`;
-  return shell(`${proj.name}: ${totalNumber} ${totalLabel}`, body, request, false, path);
+  return shell(`${proj.name}: ${totalNumber} ${totalLabel} | how many prompts?`, body, request, false, path, {
+    path: `/github/${githubPath}`,
+    description: `${proj.name} has ${totalNumber} AI ${totalLabel} counted by how many prompts?, broken down by coding agent.`,
+  });
 }
 
 function renderUntracked(rest, path, request) {
   const body = `<section class="untracked"><h1>${esc(rest)}</h1>${badgeImg(path + '.svg', null)}`
     + `<p><strong>${esc(rest)} isn't tracked yet.</strong></p>`
     + `<p>Run <code>npx how-many-prompts</code> in this repository, then refresh this page after your next prompt. Private and non-GitHub repositories are not counted.</p></section>`;
-  return shell(`${rest} isn't tracked yet`, body, request, false, path);
+  return shell(`${rest} isn't tracked yet`, body, request, false, path, { noindex: true });
 }
 
 async function getPage(url, env, request, ctx) {
@@ -941,7 +1051,10 @@ async function fetchAccess(project, token, env, now) {
   if (res.status === 404) return { ok: false };
   if (!res.ok) return 'host_error';
   const repo = await res.json();
-  if (repo.private) return { ok: false };
+  if (repo.private) {
+    await hideProject(env, project);
+    return { ok: false };
+  }
   const p = repo.permissions ?? {};
   const ok = Boolean(p.push || p.maintain || p.admin);
   if (repo.full_name) {
