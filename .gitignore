@@ -5,3 +5,5 @@ node_modules/
 .env*
 !.env.example
 .prefixer/metrics.jsonl
+.devin/skills/
+skills-lock.json
