@@ -39,7 +39,7 @@ export async function track(argv) {
     let p = {};
     try { p = JSON.parse(raw) ?? {}; } catch {}
 
-    if (process.env.DEVIN_PROJECT_DIR) {
+    if (process.env.DEVIN_PROJECT_DIR && (!agent || agent === 'claude-code' || agent === 'devin')) {
       agent = 'devin';
       p.cwd = process.env.DEVIN_PROJECT_DIR;
     }

@@ -18,8 +18,11 @@
   },
   "description": "README badge that counts AI coding prompts",
   "keywords": [
+    "how-many-prompts",
     "ai",
     "prompts",
+    "prompt-counter",
+    "readme-badge",
     "badge",
     "github",
     "claude-code",

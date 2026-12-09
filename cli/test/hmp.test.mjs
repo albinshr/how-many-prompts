@@ -210,6 +210,20 @@ describe('agent payloads', () => {
     assert.equal(q[0].turn_id, q[1].turn_id);
   });
 
+  test('explicit non-Devin agents keep their identity and repository inside Devin', async () => {
+    const env = tmpenv({ HMP_NO_SYNC: '1', DEVIN_PROJECT_DIR: '/other/devin-project' });
+    const repo = mkRepo(env);
+    for (const agent of ['codex', 'cursor', 'gemini']) {
+      const r = await hmp(['track', '--agent', agent], {
+        env, input: JSON.stringify({ cwd: repo, workspace_roots: [repo], source: 'user' }),
+      });
+      assert.equal(r.status, 0);
+    }
+    const q = lines(path.join(env.HMP_HOME, 'queue.jsonl'));
+    assert.deepEqual(q.map(e => e.agent), ['codex', 'cursor', 'gemini']);
+    assert.ok(q.every(e => e.cwd === repo));
+  });
+
   test('codex and cursor ids are deterministic', async () => {
     const env = tmpenv({ HMP_NO_SYNC: '1' });
     const repo = mkRepo(env);

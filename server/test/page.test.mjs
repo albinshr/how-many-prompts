@@ -168,6 +168,18 @@ describe('project page', () => {
     expect(html.length).toBeLessThan(20000);
   });
 
+  it('shows each supported agent with its own project count', async () => {
+    await addProject('github:556', 'Owner/Agents', 'github:owner/agents', 15);
+    const agents = [['claude-code', 'Claude Code'], ['codex', 'Codex'], ['cursor', 'Cursor'], ['devin', 'Devin'], ['gemini', 'Gemini CLI']];
+    for (const [i, [agent]] of agents.entries()) {
+      await addCount('github:556', day(0), agent, i + 1);
+    }
+    const html = await (await get('/github/owner/agents')).text();
+    for (const [i, [, label]] of agents.entries()) {
+      expect(html).toContain(`<td>${label}</td><td class="count">${i + 1}</td>`);
+    }
+  });
+
   it('tracked pages cache for five seconds with theme-aware junk-resistant keys', async () => {
     await addProject('github:667', 'o/cache', 'github:o/cache', 5);
     await addCount('github:667', day(0), 'codex', 5);
