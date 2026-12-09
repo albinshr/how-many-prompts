@@ -152,15 +152,11 @@ async function getHome(request, env, ctx) {
   const homeProject = await env.DB.prepare('SELECT total FROM projects WHERE name_lc = ?')
     .bind('github:albinshr/how-many-prompts').first();
   const homeCount = homeProject?.total > 0 ? homeProject.total : null;
-  const countNumber = homeCount == null ? '—' : homeCount.toLocaleString('en-US');
-  const countLabel = homeCount == null
-    ? 'this tool is not tracked yet'
-    : `${homeCount === 1 ? 'prompt' : 'prompts'} behind this tool`;
   const badgePath = `/github/albinshr/how-many-prompts.svg?v=${homeCount ?? 0}`;
   const body = `<section class="home" tabindex="0" aria-labelledby="home-title"><h1 id="home-title">how many prompts?</h1>`
     + `<div class="install"><p class="install-label">Paste this prompt into your coding agent</p><pre class="install-prompt">${esc(INSTALL_PROMPT)}</pre><p class="direct-install">or run <code>npx how-many-prompts</code></p></div>`
-    + `<div class="home-bottom"><a class="tool-proof" href="/github/albinshr/how-many-prompts">${badgeImg(badgePath, homeCount, '')}<span class="tool-count"><span class="tool-count-number">${countNumber}</span><span class="tool-count-label">${countLabel}</span></span></a>`
-    + `<div class="privacy"><p><strong>Privacy.</strong> Prompt text and code are never uploaded. <a href="/privacy">Details</a>.</p><dl class="data-facts"><div><dt>Stored for counts</dt><dd>Public repository id and name, agent, UTC day, and count. Count rows have no user identity.</dd></div><div><dt>Temporary security rows</dt><dd>One-way turn hashes for 90 days. SHA-256 token hashes, numeric GitHub user ids, and push-access results for 24 hours. Invalid-token hashes for 30 minutes. Rate-limit counts for the current UTC day.</dd></div><div><dt>Never stored</dt><dd>Prompt text, code, files, and raw GitHub tokens.</dd></div></dl></div></div></section>`;
+    + `<div class="home-bottom"><div class="widget-demo"><p class="widget-label">The badge it adds to your README</p><a class="tool-proof" href="/github/albinshr/how-many-prompts">${badgeImg(badgePath, homeCount)}</a></div>`
+    + `<div class="privacy"><p><strong>Your prompts stay on your computer.</strong> hmp uploads that a prompt happened, never what it said. <a href="/privacy">Details</a>.</p><dl class="data-facts"><div><dt>Never uploaded</dt><dd>Prompt text, code, or files.</dd></div><div><dt>Published counts</dt><dd>A count per public repository id and name, agent, and UTC day. Counts have no user identity.</dd></div><div><dt>Deleted automatically</dt><dd>Turn ID hashes, never hashes of prompt text, after 90 days. Your numeric GitHub user id, SHA-512 token hash, and push-access check after 24 hours, or 30 minutes for an invalid token. Rate-limit counts after the UTC day ends.</dd></div></dl></div></div></section>`;
   const res = new Response(shell('how many prompts?', body, request, true, '/'), {
     headers: {
       'Content-Type': 'text/html; charset=utf-8',
@@ -183,27 +179,29 @@ async function getPrivacy(request, env, ctx) {
   const cached = await cache.match(key);
   if (cached) return cachedResponse(cached, control);
 
-  const body = `<section class="privacy-page" aria-labelledby="privacy-title"><header class="privacy-head"><h1 id="privacy-title">Privacy</h1><p class="muted">Last updated: 8 December 2026</p></header><div class="privacy-scroll" tabindex="0" role="region" aria-label="Privacy policy">`
+  const body = `<section class="privacy-page" aria-labelledby="privacy-title"><header class="privacy-head"><h1 id="privacy-title">Privacy</h1><p class="muted">Last updated: 8 December 2026</p></header>`
     + '<h2>What is uploaded</h2>'
     + '<p>Prompt text is never uploaded. Code and file contents stay local. The CLI reads hook or transcript data only to detect that a user prompt happened. It uploads the agent name, public GitHub repository id, event timestamp, and a one-way SHA-256 turn hash. Counts are stored by UTC day, not exact event time.</p>'
     + '<p>Your GitHub bearer token is sent over HTTPS when events upload. The server uses it in memory to verify your GitHub user id and push access. It never stores the raw token.</p>'
     + '<h2>What the server stores</h2>'
     + '<ul><li>Aggregate counts by project, UTC day, and agent. These rows do not include user identity and are kept while the service operates.</li>'
     + '<li>Public repository ids, names, totals, and update times, so badges, project pages, and leaderboards can work.</li>'
-    + '<li>Turn dedupe hashes for 90 days. Receipt times are stored with them. They cannot be reversed into prompt text.</li>'
-    + '<li>A SHA-256 token hash mapped to your numeric GitHub user id, plus validity and check time. Valid identity cache rows expire after 24 hours. Invalid-token marker rows expire after 30 minutes; hourly cleanup deletes expired rows.</li>'
+    + '<li>Turn dedupe hashes for 90 days. Receipt times are stored with them. They are hashes of turn identifiers, not prompt text.</li>'
+    + '<li>A SHA-512 token hash mapped to your numeric GitHub user id, plus validity and check time. Valid identity cache rows expire after 24 hours. Invalid-token marker rows expire after 30 minutes; hourly cleanup deletes expired rows.</li>'
     + '<li>Push-access results linked to your numeric GitHub user id and the repository id, plus check time. These rows expire after 24 hours.</li>'
     + '<li>Rate-limit usage linked to your numeric GitHub user id for the current UTC day.</li></ul>'
     + '<h2>What stays on your computer</h2>'
     + '<p>The queue can contain the agent, turn hash, timestamp, and local working directory until upload succeeds. The local project cache can contain the repository remote, public repository id and name, and lookup time. Other local files can contain the server override and ignored-repository list. The GitHub token is stored in macOS Keychain, Linux Secret Service, Windows DPAPI, or the explicitly opted-in owner-only Linux fallback file. Run <code>hmp logout</code> before deleting the <code>~/.how-many-prompts</code> folder.</p>'
     + '<h2>Cookies and analytics</h2>'
     + '<p>The only hmp cookie is an optional theme preference, which lasts one year. The service has no analytics pipeline, advertising tracker, sale of personal data, or prompt-content profiling.</p>'
+    + '<h2>Cryptography</h2>'
+    + '<p>Token cache fingerprints use SHA-512. Hashing does not add entropy to a token or hide a numeric user id. Turn hashes use SHA-256 to keep retry and backfill deduplication stable. Hashes can be checked against guessed inputs. We do not claim end-to-end post-quantum protection. HTTPS protection depends on the TLS algorithms negotiated by the CLI, Cloudflare, and GitHub.</p>'
     + '<h2>Service providers</h2>'
     + '<p>Cloudflare hosts the Worker, database, logs, and edge network. GitHub receives API requests needed to verify identity, repository existence, and push access. npm distributes the CLI. These providers process data under their own privacy policies.</p>'
     + '<h2>Legal rights</h2>'
     + '<p>Where data-protection law applies, hmp relies on legitimate interests in operating and securing the service. Depending on your location, you may have rights to access, correct, delete, restrict, object to, or export personal data, and the right to complain to your local data-protection authority. Most server-side identity data expires after 24 hours and is then deleted by hourly cleanup. Do not send a GitHub token or prompt text when making a request.</p>'
     + '<h2>Contact and control</h2>'
-    + '<p>Use <code>hmp ignore</code> in a repository to stop counting it, <code>hmp uninstall</code> to remove hooks, and <code>hmp logout</code> to remove the local token. These commands do not remove counts already published. For privacy or security requests, open a private advisory at <a href="https://github.com/albinshr/how-many-prompts/security/advisories/new">GitHub Security Advisories</a>.</p></div></section>';
+    + '<p>Use <code>hmp ignore</code> in a repository to stop counting it, <code>hmp uninstall</code> to remove hooks, and <code>hmp logout</code> to remove the local token. These commands do not remove counts already published. For privacy or security requests, open a private advisory at <a href="https://github.com/albinshr/how-many-prompts/security/advisories/new">GitHub Security Advisories</a>.</p></section>';
   const res = new Response(shell('Privacy', body, request, false, '/privacy'), {
     headers: {
       'Content-Type': 'text/html; charset=utf-8',
@@ -329,18 +327,18 @@ const PAGE_CSS = `
 @property --muted{syntax:"<color>";inherits:true;initial-value:#626575}
 @property --line{syntax:"<color>";inherits:true;initial-value:#E5E3DE}
 @property --accent{syntax:"<color>";inherits:true;initial-value:#6E44FF}
-:root{color-scheme:light;--paper:#FAFAF8;--surface:#fff;--ink:#1E2028;--muted:#626575;--line:#E5E3DE;--accent:#6E44FF;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+:root{color-scheme:light;--paper:#FAFAF8;--surface:#fff;--ink:#1E2028;--muted:#626575;--line:#E5E3DE;--accent:#6E44FF;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;--dur-fast:120ms;--ease-out:cubic-bezier(.16,1,.3,1)}
 :root[data-theme="dark"]{color-scheme:dark;--paper:#14131A;--surface:#1B1A21;--ink:#F4F3EE;--muted:#A8A5B4;--line:#37343F;--accent:#9A82FF}
 *{box-sizing:border-box}
 body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
-a{color:inherit;text-decoration-color:var(--accent);text-underline-offset:3px}
+a{color:inherit;text-decoration-color:var(--accent);text-underline-offset:3px;transition:color var(--dur-fast) var(--ease-out),text-decoration-color var(--dur-fast) var(--ease-out)}
 a:hover{color:var(--accent)}
 a:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 p{margin:0}
 h1,h2{margin:0;letter-spacing:-.04em;line-height:1}
 h2{font-size:20px}
 code{font-family:var(--mono)}
-.site-shell{width:min(1060px,100%);height:100vh;height:100svh;margin:0 auto;padding:0 24px 24px;display:flex;flex-direction:column}
+.site-shell{width:min(1060px,100%);min-height:100vh;min-height:100svh;margin:0 auto;padding:0 24px 24px;display:flex;flex-direction:column}
 .site-shell>main{flex:1;min-height:0;display:flex;flex-direction:column}
 .home-shell{padding-bottom:0}
 .site-nav{min-height:64px;display:flex;align-items:center;justify-content:space-between;gap:20px;border-bottom:1px solid var(--line)}
@@ -359,11 +357,9 @@ code{font-family:var(--mono)}
 .install-prompt{margin:0;padding:clamp(12px,2vw,16px);border:1px solid var(--line);border-radius:8px;background:var(--surface);font:clamp(12px,1.4vw,14px)/1.45 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;user-select:all}
 .direct-install{margin:8px 0 0;color:var(--muted);font-size:14px}
 .home-bottom{display:flex;align-items:flex-start;justify-content:space-between;gap:24px;border-top:1px solid var(--line);padding-top:clamp(12px,2.4vh,24px)}
+.widget-label{margin:0 0 8px;color:var(--muted);font-size:14px}
 .tool-proof{display:flex;flex:none;flex-direction:column;align-items:flex-start;gap:10px;text-decoration:none}
 .tool-proof .badge{width:auto}
-.tool-count{display:flex;flex:none;align-items:baseline;gap:8px}
-.tool-count-number{font-size:clamp(32px,4.5vw,52px);font-weight:780;line-height:1;letter-spacing:-.055em}
-.tool-count-label{max-width:12ch;color:var(--muted);font-size:14px;line-height:1.2}
 .privacy{max-width:430px;margin:0;color:var(--muted);font-size:13px;line-height:1.45}
 .privacy strong{color:var(--ink)}
 .data-facts{margin:8px 0 0}
@@ -390,8 +386,9 @@ td{padding:8px 12px 8px 0;border-top:1px solid var(--line);vertical-align:middle
 .windows a{display:inline-flex;align-items:center;min-height:38px;color:var(--muted);text-decoration:none;white-space:nowrap}
 .windows a[aria-current]{color:var(--ink);font-weight:700;text-decoration:underline;text-decoration-color:var(--accent);text-underline-offset:6px}
 .project-search{display:flex;gap:8px}
-.project-search input{width:210px;min-width:0;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--ink);font:inherit}
-.project-search button{padding:8px 12px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--ink);font:inherit;cursor:pointer}
+.project-search input{width:210px;min-width:0;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--ink);font:inherit;transition:border-color var(--dur-fast) var(--ease-out)}
+.project-search button{padding:8px 12px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--ink);font:inherit;cursor:pointer;transition:border-color var(--dur-fast) var(--ease-out),color var(--dur-fast) var(--ease-out),transform 90ms var(--ease-out)}
+.project-search button:active{transform:scale(.98)}
 .project-search input:focus-visible,.project-search button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .project-search button:hover{border-color:var(--accent);color:var(--accent)}
 .empty{padding:18px 0;color:var(--muted)}
@@ -409,20 +406,19 @@ td{padding:8px 12px 8px 0;border-top:1px solid var(--line);vertical-align:middle
 .breakdown-scroll{flex:1;min-height:0}
 .project-detail .split td{padding-top:12px;padding-bottom:12px}
 .untracked{width:min(560px,100%);max-height:100%;margin:auto;padding:20px 0;overflow:auto}
-.privacy-page{width:min(760px,100%);max-height:100%;min-height:0;margin:auto;display:flex;flex-direction:column;padding:20px 0}
-.privacy-head{flex:none;padding-bottom:12px;border-bottom:1px solid var(--line)}
+.privacy-page{width:min(680px,100%);margin:0 auto;padding:clamp(20px,4vh,40px) 0 56px}
+.privacy-head{padding-bottom:16px;margin-bottom:8px;border-bottom:1px solid var(--line)}
 .privacy-page h1{margin-bottom:10px;font-size:clamp(34px,6vw,58px);line-height:1.02}
-.privacy-scroll{flex:1;min-height:0;padding:0 0 24px;overflow:auto;scrollbar-gutter:stable}
-.privacy-scroll:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-.privacy-page h2{margin-top:22px;font-size:19px}
-.privacy-page p,.privacy-page ul{margin-top:8px;color:var(--muted)}
+.privacy-page h2{margin-top:28px;font-size:19px}
+.privacy-page p,.privacy-page ul{margin-top:10px;color:var(--muted);line-height:1.6}
 .privacy-page ul{padding-left:22px}
+.privacy-page li+li{margin-top:6px}
 .privacy-page strong{color:var(--ink)}
 .untracked h1{margin-bottom:22px;font-size:clamp(34px,6vw,58px);line-height:1.02;overflow-wrap:anywhere}
 .untracked .badge{margin-bottom:22px}
 .untracked p{margin-top:12px;color:var(--muted)}
 .untracked p strong{color:var(--ink)}
-.theme-link{display:inline-flex;flex:none;align-items:center;justify-content:center;width:40px;height:40px;color:var(--muted);text-decoration:none}
+.theme-link{display:inline-flex;flex:none;align-items:center;justify-content:center;width:40px;height:40px;color:var(--muted);text-decoration:none;transition:color var(--dur-fast) var(--ease-out)}
 .theme-icon{width:19px;height:19px}
 .theme-link.theme-when-dark{display:none}
 @media (prefers-color-scheme:dark){
@@ -432,8 +428,14 @@ td{padding:8px 12px 8px 0;border-top:1px solid var(--line);vertical-align:middle
 }
 @media (prefers-reduced-motion:no-preference){
 @view-transition{navigation:auto}
-:root{transition:--paper 220ms cubic-bezier(.2,0,0,1),--surface 220ms cubic-bezier(.2,0,0,1),--ink 220ms cubic-bezier(.2,0,0,1),--muted 220ms cubic-bezier(.2,0,0,1),--line 220ms cubic-bezier(.2,0,0,1),--accent 220ms cubic-bezier(.2,0,0,1)}
-::view-transition-old(root),::view-transition-new(root){animation-duration:220ms;animation-timing-function:cubic-bezier(.2,0,0,1)}
+:root{transition:--paper 320ms cubic-bezier(.45,0,.35,1),--surface 320ms cubic-bezier(.45,0,.35,1),--ink 320ms cubic-bezier(.45,0,.35,1),--muted 320ms cubic-bezier(.45,0,.35,1),--line 320ms cubic-bezier(.45,0,.35,1),--accent 320ms cubic-bezier(.45,0,.35,1)}
+::view-transition-old(root){animation:140ms ease-in both vt-fade-out}
+::view-transition-new(root){animation:260ms ease-out 60ms both vt-fade-in}
+@keyframes vt-fade-out{to{opacity:0}}
+@keyframes vt-fade-in{from{opacity:0}}
+}
+@media (prefers-reduced-motion:reduce){
+*,*::before,*::after{transition-duration:.01ms!important}
 }
 @media (max-width:760px){
 .site-shell{padding:0 18px 18px}
@@ -470,8 +472,7 @@ td{padding-top:8px;padding-bottom:8px}
 .direct-install{margin-top:6px;font-size:12px}
 .home-bottom{padding-top:10px}
 .tool-proof{margin-bottom:8px}
-.tool-count-number{font-size:32px}
-.tool-count-label{max-width:14ch;font-size:12px}
+.widget-label{font-size:12px}
 .privacy{font-size:12px;line-height:1.35}
 .project-widgets{align-items:center;gap:12px}
 .project-widgets .badge{width:136px}
@@ -777,7 +778,7 @@ async function postEvents(request, env) {
     else invalid++;
   }
 
-  const hash = await sha256hex(token);
+  const hash = await sha512hex(token);
   const user = await identifyUser(hash, token, env, now);
   if (user === 'host_error') return json({ error: 'host_unavailable' }, 503);
   if (!user) return json({ error: 'bad_token' }, 401);
@@ -867,8 +868,8 @@ async function reserveEvents(user, day, amount, env) {
   return false;
 }
 
-async function sha256hex(text) {
-  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+async function sha512hex(text) {
+  const buf = await crypto.subtle.digest('SHA-512', new TextEncoder().encode(text));
   return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
 }
 

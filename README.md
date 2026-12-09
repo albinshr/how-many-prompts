@@ -41,9 +41,13 @@ hmp uninstall  remove only the hooks added by hmp
 hmp version    print the CLI version
 ```
 
-## What leaves your machine
+## Privacy and safety
 
-Only the agent name, project id, timestamp and a one-way turn hash are uploaded. The prompt text is never uploaded. Your GitHub token is used to verify your identity and push access. The server never stores the raw token, only a SHA-256 hash of it. Count rows do not include user identities.
+hmp never uploads, stores, or sells prompt text. Event uploads contain the agent name, project id, timestamp, and a turn ID hash. Published counts have no user identity or prompt content. The server temporarily stores deduplication, identity, access-check, and rate-limit data as described in the privacy notice.
+
+Your GitHub token is sent over HTTPS to verify your identity and push access. The server never stores the raw token. It caches a SHA-512 token hash and your numeric GitHub user id for up to 24 hours, or an invalid-token marker for 30 minutes. Hourly cleanup deletes expired rows.
+
+Turn hashes use SHA-256 over turn identifiers, never prompt text. Hashes can be checked against guessed inputs. We do not claim end-to-end post-quantum protection: transport security depends on the TLS algorithms negotiated by the CLI, Cloudflare, and GitHub.
 
 Tokens are stored in macOS Keychain, Linux Secret Service when available, Windows DPAPI, or, only when `HMP_ALLOW_FILE_TOKEN=1` is set, a user-only `0600` fallback file on Linux systems without Secret Service. Read the full privacy notice at <https://howmanyprompts.dev/privacy>.
 

@@ -9,8 +9,8 @@ const mock = (path, status, body, times = 1) =>
   env.DB.prepare('INSERT INTO __mock_rules(key,status,body,expect) VALUES (?,?,?,?)')
     .bind(`GET api.github.com${path}`, status, JSON.stringify(body), times).run();
 
-const sha256hex = async text => {
-  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+const sha512hex = async text => {
+  const buf = await crypto.subtle.digest('SHA-512', new TextEncoder().encode(text));
   return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
 };
 const tid = n => String(n).padStart(64, '0');
@@ -321,6 +321,13 @@ describe('caching', () => {
       id: 125, full_name: 'Cache/Me', private: false, permissions: { push: true },
     });
     await post([ev(41, 'github:125')], { token: 't-cache' });
+    const hash = await sha512hex('t-cache');
+    expect(hash).toHaveLength(128);
+    expect(await env.DB.prepare('SELECT user, valid FROM tokens WHERE hash = ?').bind(hash).first())
+      .toMatchObject({ user: 'github:5', valid: 1 });
+    const legacy = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('t-cache'));
+    const legacyHash = [...new Uint8Array(legacy)].map(b => b.toString(16).padStart(2, '0')).join('');
+    expect(await env.DB.prepare('SELECT 1 FROM tokens WHERE hash IN (?,?)').bind('t-cache', legacyHash).first()).toBeNull();
     // within 24h: no mocks registered — any host call fails this test
     const second = await post([ev(42, 'github:125')], { token: 't-cache' });
     expect((await second.json()).counted).toBe(1);
@@ -336,8 +343,24 @@ describe('caching', () => {
     expect((await third.json()).counted).toBe(1);
   });
 
+  it('revalidates tokens instead of trusting legacy SHA-256 cache entries', async () => {
+    const token = 't-legacy-cache';
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token));
+    const legacyHash = [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('');
+    await env.DB.prepare('INSERT INTO tokens(hash,user,valid,checked_at) VALUES (?,?,1,?)')
+      .bind(legacyHash, 'github:999', Date.now()).run();
+    await mock('/user', 200, { id: 56 });
+    const res = await post([{}], { token });
+    expect(res.status).toBe(200);
+    const hash = await sha512hex(token);
+    expect(await env.DB.prepare('SELECT user, valid FROM tokens WHERE hash = ?').bind(hash).first())
+      .toMatchObject({ user: 'github:56', valid: 1 });
+    expect(await env.DB.prepare('SELECT user FROM tokens WHERE hash = ?').bind(legacyHash).first())
+      .toMatchObject({ user: 'github:999' });
+  });
+
   it('negative-caches invalid tokens for 30 minutes without GitHub fanout', async () => {
-    const hash = await sha256hex('t-revoked');
+    const hash = await sha512hex('t-revoked');
     await mock('/user', 401, {});
     const first = await post([ev(44)], { token: 't-revoked' });
     expect(first.status).toBe(401);
@@ -375,7 +398,7 @@ describe('caching', () => {
     const res = await post([ev(49)], { token: 't-locked' });
     expect(res.status).toBe(503);
     expect(await res.json()).toEqual({ error: 'host_unavailable' });
-    const hash = await sha256hex('t-locked');
+    const hash = await sha512hex('t-locked');
     expect(await env.DB.prepare('SELECT 1 FROM tokens WHERE hash = ?').bind(hash).first()).toBeNull();
   });
 });
