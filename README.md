@@ -12,7 +12,7 @@ Paste this prompt into your coding agent:
 Install how-many-prompts in this repository. Run `npx how-many-prompts` in the repo root and follow what it prints. If GitHub sign-in appears, show me the URL and code and wait. When it prints the README badge snippet, add it near the top of README.md.
 ```
 
-Requirements: Node 18 or newer, git, and macOS, Linux or Windows.
+Requirements: Node 24.22.2 or newer with OpenSSL 3.5 or newer, git, and macOS, Linux or Windows.
 
 ```bash
 npx how-many-prompts

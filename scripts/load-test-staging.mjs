@@ -6,6 +6,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { promisify } from 'node:util';
+import { pathToFileURL } from 'node:url';
+
+export const tokenCacheHash = token => crypto.createHash('sha512').update(token).digest('hex');
 
 const execFileAsync = promisify(execFile);
 const SERVER_DIR = new URL('../server/', import.meta.url).pathname;
@@ -201,7 +204,7 @@ async function main() {
     const token = `hmp-load-${runTag}-${crypto.randomBytes(24).toString('hex')}`;
     return {
       token,
-      hash: crypto.createHash('sha256').update(token).digest('hex'),
+      hash: tokenCacheHash(token),
       user: `github:${userBase + i}`,
       project: projects[i % projects.length],
     };
@@ -442,8 +445,10 @@ async function main() {
   if (failures.length) process.exitCode = 1;
 }
 
-main().catch(error => {
-  console.error(error.message);
-  usage();
-  process.exit(1);
-});
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch(error => {
+    console.error(error.message);
+    usage();
+    process.exit(1);
+  });
+}

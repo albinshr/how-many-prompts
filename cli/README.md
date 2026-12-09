@@ -4,7 +4,7 @@ Count the AI prompts behind your project. One command sets up tracking in Claude
 
 ## Install
 
-Requirements: Node 18 or newer, git, and macOS, Linux or Windows.
+Requirements: Node 24.22.2 or newer with OpenSSL 3.5 or newer, git, and macOS, Linux or Windows.
 
 ```bash
 npx how-many-prompts
@@ -31,7 +31,7 @@ hmp uninstall  remove only the hooks added by hmp
 hmp version    print the CLI version
 ```
 
-Only the agent name, project id, timestamp and a one-way turn hash are uploaded. Prompt text is never uploaded. Your GitHub token is used to verify identity and push access. The server never stores the raw token, only a SHA-256 hash of it. Count rows do not include user identities.
+Only the agent name, project id, timestamp and a one-way turn hash are uploaded. Prompt text is never uploaded. Your GitHub token is used to verify identity and push access. The server never stores the raw token, only a SHA-512 hash of it. Count rows do not include user identities.
 
 Tokens are stored in macOS Keychain, Linux Secret Service when available, Windows DPAPI, or, only when `HMP_ALLOW_FILE_TOKEN=1` is set, a user-only `0600` fallback file on Linux systems without Secret Service. Read the full privacy notice at <https://howmanyprompts.dev/privacy>.
 

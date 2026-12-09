@@ -6,8 +6,12 @@
     "cli",
     "server"
   ],
+  "engines": {
+    "node": ">=24.22.2"
+  },
   "scripts": {
     "test": "node --test 'shared/**/*.test.mjs' 'scripts/**/*.test.mjs' && npm -w server test && npm -w cli test",
-    "release:check": "node scripts/check-release.mjs && npm test && npm audit --audit-level=high && npm -w server run check:deploy && npm pack --workspace cli --dry-run"
+    "check:transport": "node scripts/check-transport.mjs",
+    "release:check": "node scripts/check-release.mjs && npm test && npm audit --audit-level=high && npm audit signatures && npm -w server run check:deploy && npm pack --workspace cli --dry-run"
   }
 }

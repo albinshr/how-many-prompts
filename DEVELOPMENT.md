@@ -1,6 +1,6 @@
 # Development
 
-You need Node 22.12 or newer for repository development (the repo is developed on Node 24) and git. The published CLI still supports Node 18. The local server runs on wrangler, which `npm install` installs.
+Use a maintained Node release, at least 24.22.2, built with OpenSSL 3.5 or newer, and git. The published CLI checks this baseline before running. Unsupported runtimes skip tracking hooks silently so they never block the coding agent. The local server runs on wrangler, which `npm install` installs.
 
 ```bash
 npm install
@@ -8,6 +8,14 @@ npm test
 ```
 
 `npm test` runs three suites: the badge renderer against the reference SVGs in `design/badge/svg/`, the server on a local D1 database with GitHub mocked, and the CLI. The CLI tests use temp folders and throwaway keychain entries, so they don't touch your agent configs or your real login.
+
+## Check transport and dependency trust
+
+Run `npm audit signatures` to verify available registry signatures and attestations for installed dependencies. CI and `npm run release:check` run this alongside the vulnerability audit. Do not bypass verification failures. Registry signatures and provenance are not post-quantum signatures; a future ML-DSA release policy also needs an independently trusted verifier and protected signing keys.
+
+Run `npm run check:transport` for credential-free TLS 1.3 handshakes to the public HMP, GitHub, GitHub API, and npm registry endpoints. Output contains runtime versions, endpoint names, negotiated protocol, key-exchange group, cipher, and authentication status. It never sends HTTP requests, reads tokens, or logs session secrets.
+
+`npm run check:transport -- --require-hybrid` offers only `X25519MLKEM768` and exits nonzero if any endpoint cannot negotiate it. The default check reports classical or unknown groups without failing unless a handshake errors. These checks do not change CLI transport policy, measure Worker egress, or establish post-quantum certificate authentication. GitHub endpoints may still require classical key exchange; do not enforce hybrid-only egress without testing compatibility. Public endpoint checks are manual, not part of offline unit tests.
 
 ## Run the server locally
 

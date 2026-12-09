@@ -21,4 +21,5 @@
 
 - For page changes, update `server/test/page.test.mjs` first or alongside the implementation.
 - Run `npm test` before finishing. For server-only iteration, `npm -w server test` is enough.
+- Use Node 24.22.2 or newer with OpenSSL 3.5 or newer. Run `npm audit signatures` for dependency trust and `npm run check:transport` for credential-free public TLS diagnostics; the transport check does not verify Worker egress or post-quantum certificate authentication.
 - Keep diffs surgical. Do not change architecture, retention, privacy behavior, or the design system unless the user asks.
