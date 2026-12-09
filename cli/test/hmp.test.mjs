@@ -339,6 +339,21 @@ describe('sync', () => {
     apiStatus = 200;
   });
 
+  test('sync.log is truncated when it exceeds the cap', async () => {
+    const env = tmpenv();
+    const repo = mkRepo(env);
+    repoResponses.set('o/pub', { status: 200, body: { id: 11, full_name: 'o/pub', private: false } });
+    tokenize(env);
+    fs.writeFileSync(path.join(env.HMP_HOME, 'sync.log'), 'x\n'.repeat(200 * 1024));
+    apiStatus = 400;
+    seed(env, [qline(repo, 1)]);
+    assert.equal((await hmp(['sync'], { env })).status, 0);
+    const log = fs.readFileSync(path.join(env.HMP_HOME, 'sync.log'), 'utf8');
+    assert.ok(log.length < 300 * 1024);
+    assert.ok(log.includes('dropped'));
+    apiStatus = 200;
+  });
+
   test('queue rotation: line appended mid-sync is not lost', async () => {
     received.splice(0);
     const env = tmpenv();

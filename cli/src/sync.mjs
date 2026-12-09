@@ -16,9 +16,19 @@ const readLines = f => {
   }
 };
 
+const LOG_MAX_BYTES = 256 * 1024;
+
 function logSync(msg) {
   try {
-    fs.appendFileSync(file('sync.log'), `${new Date().toISOString()} ${msg}\n`);
+    const f = file('sync.log');
+    try {
+      if (fs.statSync(f).size > LOG_MAX_BYTES) {
+        const tail = fs.readFileSync(f, 'utf8').slice(-LOG_MAX_BYTES / 2);
+        const firstNewline = tail.indexOf('\n');
+        fs.writeFileSync(f, firstNewline < 0 ? tail : tail.slice(firstNewline + 1));
+      }
+    } catch {}
+    fs.appendFileSync(f, `${new Date().toISOString()} ${msg}\n`);
   } catch {}
 }
 
