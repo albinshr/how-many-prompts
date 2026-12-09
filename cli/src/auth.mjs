@@ -119,6 +119,7 @@ async function refreshGithub(saved) {
   try {
     res = await fetch(`${GITHUB_WEB}/login/oauth/access_token`, {
       method: 'POST',
+      redirect: 'error',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
       body: new URLSearchParams({
         grant_type: 'refresh_token',

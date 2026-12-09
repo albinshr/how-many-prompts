@@ -376,6 +376,8 @@ describe('leaderboards', () => {
     expect(html).toContain('href="?window=all&amp;q=alpha"');
     expect(html).toContain('o/search-alpha');
     expect(html).not.toContain('o/search-beta');
+    expect(html).toContain('<td class="rank">2</td>');
+    expect(html).not.toContain('<td class="rank">1</td>');
     expect(html).toContain('class="board-scroll" tabindex="0"');
     expect(html).not.toContain('<footer>');
 
@@ -383,6 +385,7 @@ describe('leaderboards', () => {
     const betaHtml = await beta.text();
     expect(betaHtml).toContain('o/search-beta');
     expect(betaHtml).not.toContain('o/search-alpha');
+    expect(betaHtml).toContain('<td class="rank">1</td>');
 
     const empty = await get('/leaderboards/projects?window=week&q=missing');
     expect(await empty.text()).toContain('No projects match your search.');

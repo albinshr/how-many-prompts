@@ -648,24 +648,26 @@ function projectSearchPattern(query) {
 
 async function projectLeaderboard(env, key, query = '') {
   const win = WINDOWS.get(key);
-  const search = query ? "AND p.name_lc LIKE ? ESCAPE '!'" : '';
   const pattern = query ? projectSearchPattern(query) : null;
   if (!win.days) {
-    const stmt = env.DB.prepare(
-      `SELECT p.id, p.name, p.total n FROM projects p
-       WHERE p.name IS NOT NULL AND p.total > 0 ${search}
-       ORDER BY p.total DESC, p.name_lc ASC`,
-    );
+    const inner = `SELECT p.id, p.name, p.name_lc, p.total n,
+       ROW_NUMBER() OVER (ORDER BY p.total DESC, p.name_lc ASC) rank
+       FROM projects p
+       WHERE p.name IS NOT NULL AND p.total > 0`;
+    const stmt = query
+      ? env.DB.prepare(`SELECT id, name, n, rank FROM (${inner}) WHERE name_lc LIKE ? ESCAPE '!'`)
+      : env.DB.prepare(`${inner} ORDER BY p.total DESC, p.name_lc ASC`);
     const { results } = await (query ? stmt.bind(pattern) : stmt).all();
     return results;
   }
-  const stmt = env.DB.prepare(
-    `SELECT p.id, p.name, SUM(c.n) n
+  const inner = `SELECT p.id, p.name, p.name_lc, SUM(c.n) n,
+     ROW_NUMBER() OVER (ORDER BY SUM(c.n) DESC, p.name_lc ASC) rank
      FROM counts c JOIN projects p ON p.id = c.project
-     WHERE c.day >= ? AND p.name IS NOT NULL ${search}
-     GROUP BY c.project HAVING SUM(c.n) > 0
-     ORDER BY n DESC, p.name_lc ASC`,
-  );
+     WHERE c.day >= ? AND p.name IS NOT NULL
+     GROUP BY c.project HAVING SUM(c.n) > 0`;
+  const stmt = query
+    ? env.DB.prepare(`SELECT id, name, n, rank FROM (${inner}) WHERE name_lc LIKE ? ESCAPE '!'`)
+    : env.DB.prepare(`${inner} ORDER BY n DESC, p.name_lc ASC`);
   const { results } = await (query ? stmt.bind(cutoffFor(win.days), pattern) : stmt.bind(cutoffFor(win.days))).all();
   return results;
 }
@@ -690,7 +692,7 @@ function projectHref(name) {
 
 function renderRankedRows(rows, emptyMessage, renderName, cellAttrs = () => '') {
   if (!rows.length) return `<p class="empty">${emptyMessage}</p>`;
-  const body = rows.map((r, i) => `<tr><td class="rank">${i + 1}</td>`
+  const body = rows.map((r, i) => `<tr><td class="rank">${r.rank ?? i + 1}</td>`
     + `<td>${renderName(r, i)}</td>`
     + `<td class="count"${cellAttrs(r, i)}>${r.n.toLocaleString('en-US')}</td></tr>`).join('');
   return `<table class="board"><tbody>${body}</tbody></table>`;

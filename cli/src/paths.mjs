@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { isIP } from 'node:net';
 
 const e = process.env;
 
@@ -27,7 +28,7 @@ export function insecureHttpUrl(raw) {
   let url;
   try { url = new URL(raw); } catch { return false; }
   const host = url.hostname.toLowerCase();
-  const loopback = host === 'localhost' || host === '[::1]' || host.startsWith('127.');
+  const loopback = host === 'localhost' || host === '[::1]' || (isIP(host) === 4 && host.startsWith('127.'));
   return url.protocol === 'http:' && !loopback && !ALLOW_INSECURE_HTTP;
 }
 

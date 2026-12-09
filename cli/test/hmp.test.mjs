@@ -27,6 +27,7 @@ const repoResponses = new Map();
 let deviceScript = [];
 const polls = [];
 const deviceStarts = [];
+let redirectOAuth = false;
 
 const server = http.createServer(async (req, res) => {
   const chunks = [];
@@ -40,6 +41,7 @@ const server = http.createServer(async (req, res) => {
   if (u.pathname === '/api/events' && req.method === 'POST') {
     const parsed = JSON.parse(body);
     received.push(parsed);
+    if (apiStatus === 307) res.setHeader('Location', '/api/events');
     return send(apiStatus, apiStatus === 200
       ? { counted: parsed.events.length, duplicate: 0, denied: 0, invalid: 0 } : {});
   }
@@ -59,6 +61,10 @@ const server = http.createServer(async (req, res) => {
   }
   if (u.pathname === '/login/oauth/access_token' && req.method === 'POST') {
     polls.push(body);
+    if (redirectOAuth) {
+      res.setHeader('Location', '/login/oauth/access_token');
+      return send(307, {});
+    }
     return send(200, deviceScript.shift() ?? { error: 'expired_token' });
   }
   send(404, {});
@@ -321,6 +327,23 @@ describe('sync', () => {
     assert.equal(lines(path.join(env.HMP_HOME, 'held.jsonl')).length, 1);
   });
 
+  test('credential-bearing uploads refuse redirects and retain events', async () => {
+    received.splice(0);
+    const env = tmpenv();
+    const repo = mkRepo(env);
+    repoResponses.set('o/pub', { status: 200, body: { id: 11, full_name: 'o/pub', private: false } });
+    tokenize(env);
+    seed(env, [qline(repo, 9)]);
+    apiStatus = 307;
+    try {
+      assert.equal((await hmp(['sync'], { env })).status, 0);
+      assert.equal(received.splice(0).length, 1);
+      assert.equal(lines(path.join(env.HMP_HOME, 'held.jsonl')).length, 1);
+    } finally {
+      apiStatus = 200;
+    }
+  });
+
   test('offline holds, next sync sends; 401 keeps + authError; 400 drops', async () => {
     const env = tmpenv();
     const repo = mkRepo(env);
@@ -351,6 +374,35 @@ describe('sync', () => {
     assert.equal(lines(path.join(env.HMP_HOME, 'held.jsonl')).length, 0);
     assert.ok(fs.readFileSync(path.join(env.HMP_HOME, 'sync.log'), 'utf8').includes('400'));
     apiStatus = 200;
+  });
+
+  test('expired events leave every queue before auth or repository resolution', async () => {
+    const env = tmpenv();
+    const repo = mkRepo(env, null);
+    const stale = { ...qline(repo, 1), ts: new Date(Date.now() - 90 * 86400000).toISOString() };
+    const recent = { ...qline(repo, 2), ts: new Date(Date.now() - 88 * 86400000).toISOString() };
+    seed(env, [stale, recent]);
+    fs.writeFileSync(path.join(env.HMP_HOME, 'held.jsonl'), JSON.stringify({ ...stale, turn_id: 'held-stale' }) + '\n');
+    fs.writeFileSync(path.join(env.HMP_HOME, 'pending-recovery.jsonl'), JSON.stringify({ ...stale, turn_id: 'pending-stale' }) + '\n');
+    assert.equal((await hmp(['sync'], { env })).status, 0);
+    assert.deepEqual(lines(path.join(env.HMP_HOME, 'held.jsonl')), [recent]);
+    assert.equal(fs.existsSync(path.join(env.HMP_HOME, 'pending-recovery.jsonl')), false);
+    assert.match(fs.readFileSync(path.join(env.HMP_HOME, 'sync.log'), 'utf8'), /expired events/);
+    assert.equal((await hmp(['sync'], { env })).status, 0);
+    assert.deepEqual(lines(path.join(env.HMP_HOME, 'held.jsonl')), [recent]);
+  });
+
+  test('ignored projects are discarded from queue, held, and recovered pending events', async () => {
+    const env = tmpenv();
+    const repo = mkRepo(env);
+    repoResponses.set('o/pub', { status: 200, body: { id: 11, full_name: 'o/pub', private: false } });
+    fs.writeFileSync(path.join(env.HMP_HOME, 'state.json'), JSON.stringify({ ignored: ['github:11'] }));
+    seed(env, [qline(repo, 1)]);
+    fs.writeFileSync(path.join(env.HMP_HOME, 'held.jsonl'), JSON.stringify(qline(repo, 2)) + '\n');
+    fs.writeFileSync(path.join(env.HMP_HOME, 'pending-recovery.jsonl'), JSON.stringify(qline(repo, 3)) + '\n');
+    assert.equal((await hmp(['sync'], { env })).status, 0);
+    assert.deepEqual(lines(path.join(env.HMP_HOME, 'held.jsonl')), []);
+    assert.equal(fs.existsSync(path.join(env.HMP_HOME, 'pending-recovery.jsonl')), false);
   });
 
   test('sync.log is truncated when it exceeds the cap', async () => {
@@ -401,6 +453,19 @@ describe('sync', () => {
     await hmp(['sync'], { env });
     assert.equal(received.splice(0).flatMap(b => b.events).length, 1);
     assert.equal(lines(path.join(env.HMP_HOME, 'held.jsonl')).length, 0);
+  });
+});
+
+describe('credential transport URLs', () => {
+  test('HTTP exceptions accept loopback addresses, not lookalike hostnames', async () => {
+    const { insecureHttpUrl } = await import('../src/paths.mjs');
+    for (const host of ['localhost', '127.0.0.1', '127.255.255.255', '[::1]']) {
+      assert.equal(insecureHttpUrl(`http://${host}`), false, host);
+    }
+    for (const host of ['127.example.com', '127.0.0.1.example.com', 'localhost.example.com', '128.0.0.1']) {
+      assert.equal(insecureHttpUrl(`http://${host}`), true, host);
+    }
+    assert.equal(insecureHttpUrl('https://github.com'), false);
   });
 });
 
@@ -484,6 +549,40 @@ describe('login', () => {
     const saved = JSON.parse(rawTokenInEnv(env));
     assert.equal(saved.access_token, 'TOK-NEW');
     assert.equal(saved.refresh_token, 'RT-2');
+  });
+
+  test('device token exchange refuses redirects', async () => {
+    const before = polls.length;
+    redirectOAuth = true;
+    try {
+      const r = await hmp(['login'], { env: tmpenv({ HMP_GITHUB_CLIENT_ID: 'cid' }) });
+      assert.equal(r.status, 1);
+      assert.equal(polls.length - before, 1);
+    } finally {
+      redirectOAuth = false;
+    }
+  });
+
+  test('refresh token exchange refuses redirects and preserves queued events', async () => {
+    const env = tmpenv();
+    const repo = mkRepo(env);
+    repoResponses.set('o/pub', { status: 200, body: { id: 11, full_name: 'o/pub', private: false } });
+    authInEnv(env, `m.setToken(${JSON.stringify(JSON.stringify({
+      access_token: 'TOK-OLD', refresh_token: 'RT-1', expires_at: Date.now() - 1000,
+    }))});`);
+    fs.writeFileSync(path.join(env.HMP_HOME, 'queue.jsonl'), JSON.stringify({
+      agent: 'codex', turn_id: 'c'.repeat(64), ts: new Date().toISOString(), cwd: repo,
+    }) + '\n');
+    const before = polls.length;
+    redirectOAuth = true;
+    try {
+      assert.equal((await hmp(['sync'], { env })).status, 0);
+      assert.equal(polls.length - before, 1);
+      assert.equal(lines(path.join(env.HMP_HOME, 'held.jsonl')).length, 1);
+      assert.equal(JSON.parse(rawTokenInEnv(env)).refresh_token, 'RT-1');
+    } finally {
+      redirectOAuth = false;
+    }
   });
 
   test('expired_token exits 1', async () => {

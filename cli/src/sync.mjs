@@ -5,6 +5,7 @@ import { getToken } from './auth.mjs';
 
 const LOCK_STALE_MS = 2 * 60 * 1000;
 const BATCH = 10;
+const MAX_EVENT_AGE_MS = 89 * 24 * 60 * 60 * 1000;
 
 const readLines = f => {
   try {
@@ -113,9 +114,13 @@ function setAuthError(v) {
 async function processEvents(events, state) {
   const kept = [];
   const byCwd = new Map();
+  const cutoff = Date.now() - MAX_EVENT_AGE_MS;
+  let expired = 0;
   for (const e of events) {
+    if (Date.parse(e.ts) < cutoff) { expired++; continue; }
     (byCwd.get(e.cwd) ?? byCwd.set(e.cwd, []).get(e.cwd)).push(e);
   }
+  if (expired) logSync(`dropped ${expired} expired events (older than 89 days)`);
 
   const byProject = new Map();
   for (const [cwd, group] of byCwd) {
@@ -151,6 +156,7 @@ async function processEvents(events, state) {
       try {
         const res = await fetch(`${server}/api/events`, {
           method: 'POST',
+          redirect: 'error',
           headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${token}`,
