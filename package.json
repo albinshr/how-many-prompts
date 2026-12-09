@@ -7,7 +7,7 @@
     "server"
   ],
   "scripts": {
-    "test": "node --test 'shared/**/*.test.mjs' && npm -w server test && npm -w cli test",
+    "test": "node --test 'shared/**/*.test.mjs' 'scripts/**/*.test.mjs' && npm -w server test && npm -w cli test",
     "release:check": "node scripts/check-release.mjs && npm test && npm audit --audit-level=high && npm -w server run check:deploy && npm pack --workspace cli --dry-run"
   }
 }

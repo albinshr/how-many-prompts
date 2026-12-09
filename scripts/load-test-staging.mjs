@@ -14,6 +14,7 @@ const DAY_MS = 24 * 3600 * 1000;
 const AGENTS = ['claude-code', 'codex', 'cursor', 'devin', 'gemini'];
 const BATCH_SIZE = 10;
 const GLOBAL_DAILY_EVENT_LIMIT = 250_000;
+const STAGING_HOST = 'how-many-prompts-staging.howmanyprompts.workers.dev';
 
 function usage() {
   console.log(`Usage: node scripts/load-test-staging.mjs --url URL --events-per-user N [options]
@@ -23,10 +24,10 @@ Synthetic identity and access rows are pre-cached, so the test exercises hmp and
 
 Required:
   --url URL                    staging workers.dev URL
-  --events-per-user N          valid events per synthetic user, normally at most 2000
+  --events-per-user N          valid events per synthetic user; multiple of 10, at most 2000
 
 Options:
-  --users N                    synthetic users (default 150)
+  --users N                    synthetic installs, each with a distinct user (default 1000)
   --projects N                 synthetic projects (default: users)
   --concurrency N              concurrent ingest requests (default 25)
   --readers N                  concurrent read workers (default 2)
@@ -34,25 +35,30 @@ Options:
   --timeout-ms N               per-request timeout (default 30000)
   --reset                      delete staging ingest_usage rows before seeding
   --stale-seen N               insert N expired dedupe rows for later pruning checks
+  --dry-run                    validate and print the plan; no network, files, or D1 changes
   --seed-only                  seed and exit without sending load
-  --confirm-paid-load          required when total events exceed 100000
+  --confirm-paid-load          required before shapes that can approach free-tier D1 write limits
+  --allow-other-staging-host   allow a non-default staging hostname
 
 Examples:
-  node scripts/load-test-staging.mjs --url https://example.workers.dev --users 5 --events-per-user 20 --concurrency 2
-  node scripts/load-test-staging.mjs --url https://example.workers.dev --users 150 --events-per-user 1800 --concurrency 40 --readers 4 --reset --confirm-paid-load
+  node scripts/load-test-staging.mjs --url https://how-many-prompts-staging.howmanyprompts.workers.dev --users 5 --events-per-user 20 --concurrency 2
+  node scripts/load-test-staging.mjs --url https://how-many-prompts-staging.howmanyprompts.workers.dev --users 1000 --events-per-user 270 --concurrency 40 --readers 4 --reset --confirm-paid-load --dry-run
 `);
 }
 
 function parseArgs(argv) {
   const args = {};
+  const flags = ['reset', 'seed-only', 'dry-run', 'confirm-paid-load', 'allow-other-staging-host', 'help'];
+  const values = ['url', 'users', 'projects', 'events-per-user', 'concurrency', 'readers', 'read-delay-ms', 'timeout-ms', 'stale-seen'];
   for (let i = 0; i < argv.length; i++) {
     const key = argv[i];
     if (!key.startsWith('--')) throw new Error(`unexpected argument: ${key}`);
     const name = key.slice(2);
-    if (['reset', 'seed-only', 'confirm-paid-load', 'help'].includes(name)) {
+    if (flags.includes(name)) {
       args[name] = true;
     } else {
-      if (i + 1 >= argv.length) throw new Error(`missing value for ${key}`);
+      if (!values.includes(name)) throw new Error(`unknown option: ${key}`);
+      if (i + 1 >= argv.length || argv[i + 1].startsWith('--')) throw new Error(`missing value for ${key}`);
       args[name] = argv[++i];
     }
   }
@@ -124,7 +130,7 @@ async function main() {
   }
 
   const baseUrl = args.url?.replace(/\/$/, '');
-  const users = intArg(args, 'users', 150);
+  const users = intArg(args, 'users', 1000);
   const projectsCount = intArg(args, 'projects', users);
   const eventsPerUser = intArg(args, 'events-per-user');
   const concurrency = intArg(args, 'concurrency', 25);
@@ -134,16 +140,46 @@ async function main() {
   const staleSeen = intArg(args, 'stale-seen', 0);
 
   if (!baseUrl) throw new Error('--url is required');
+  let target;
+  try { target = new URL(baseUrl); } catch { throw new Error('--url must be a valid URL'); }
+  if (target.protocol !== 'https:') throw new Error('--url must use https');
+  const hostname = target.hostname.toLowerCase().replace(/\.$/, '');
+  if (hostname === 'howmanyprompts.dev' || hostname.endsWith('.howmanyprompts.dev') || hostname === 'how-many-prompts.howmanyprompts.workers.dev') {
+    throw new Error('REFUSED: production must never receive load-test traffic');
+  }
+  if (target.username || target.password || target.port || target.pathname !== '/' || target.search || target.hash) {
+    throw new Error('--url must be an HTTPS origin without credentials, port, path, query, or fragment');
+  }
+  if (hostname !== STAGING_HOST && (!args['allow-other-staging-host'] || !hostname.split('.').some(label => label.split('-').includes('staging')))) {
+    throw new Error(`--url must be https://${STAGING_HOST}; use --allow-other-staging-host for a deliberate alternate staging target`);
+  }
   if (!eventsPerUser) throw new Error('--events-per-user is required');
-  if (!users || !projectsCount || !concurrency) throw new Error('--users, --projects, and --concurrency must be positive');
-  if (eventsPerUser > 2000) console.error('warning: events above 2000 per user will hit the contributor cap before the global cap');
+  if (!users || !projectsCount || !concurrency || !timeoutMs) throw new Error('--users, --projects, --concurrency, and --timeout-ms must be positive');
+  if (eventsPerUser > 2000) throw new Error('--events-per-user must stay at or below 2000 so contributor-cap 429s do not confound global-cap results');
+  if (eventsPerUser % BATCH_SIZE !== 0) throw new Error('--events-per-user must be a multiple of 10 so expected batch outcomes are exact');
 
   const totalEvents = users * eventsPerUser;
-  if (totalEvents > 100_000 && !args['confirm-paid-load']) {
-    throw new Error(`refusing ${totalEvents} events without --confirm-paid-load; run paid-volume tests only after Workers Paid is active`);
+  if (!Number.isSafeInteger(totalEvents)) throw new Error('total event count must be a safe integer');
+  if ((totalEvents >= 10_000 || staleSeen >= 1000) && !args['confirm-paid-load']) {
+    throw new Error(`refusing this write shape without --confirm-paid-load; run large tests only after Workers Paid is active`);
+  }
+  if (totalEvents > GLOBAL_DAILY_EVENT_LIMIT && !args.reset) {
+    throw new Error('cap-crossing runs require --reset so global-cap expectations are exact');
+  }
+
+  if (args['dry-run']) {
+    console.log(JSON.stringify({
+      dryRun: true, target: target.origin, users, projects: projectsCount, eventsPerUser,
+      totalEvents, requests: totalEvents / BATCH_SIZE, concurrency, readers,
+      expectedAccepted: Math.min(totalEvents, GLOBAL_DAILY_EVENT_LIMIT) / BATCH_SIZE,
+      expected429: Math.max(0, totalEvents - GLOBAL_DAILY_EVENT_LIMIT) / BATCH_SIZE,
+      note: 'Expected statuses assume an empty daily usage budget. No requests or D1 commands were sent.',
+    }, null, 2));
+    return;
   }
 
   const runTag = crypto.randomBytes(4).toString('hex');
+  const staleTag = crypto.randomBytes(4).toString('hex');
   const owner = `hmp-load-${runTag}`;
   const now = Date.now();
   const projectBase = crypto.randomInt(900_000_000_000_000, 989_999_999_000_000);
@@ -156,12 +192,13 @@ async function main() {
       path: `/github/${name}`,
     };
   });
+  const userBase = crypto.randomInt(8_000_000_000, 9_000_000_000);
   const identities = Array.from({ length: users }, (_, i) => {
     const token = `hmp-load-${runTag}-${crypto.randomBytes(24).toString('hex')}`;
     return {
       token,
       hash: crypto.createHash('sha256').update(token).digest('hex'),
-      user: `github:${crypto.randomInt(8_000_000_000, 9_000_000_000)}`,
+      user: `github:${userBase + i}`,
       project: projects[i % projects.length],
     };
   });
@@ -175,7 +212,7 @@ async function main() {
   if (staleSeen) {
     const staleRows = Array.from({ length: staleSeen }, (_, i) => {
       const digest = crypto.createHash('sha256').update(`stale:${runTag}:${i}`).digest('hex');
-      return { turnId: runTag + digest.slice(8), createdAt: now - 91 * DAY_MS };
+      return { turnId: staleTag + digest.slice(8), createdAt: now - 91 * DAY_MS };
     });
     statements.push(...chunkRows(staleRows, 200, rows => `INSERT OR IGNORE INTO seen(turn_id,created_at) VALUES ${rows.map(r => `(${sqlString(r.turnId)},${r.createdAt})`).join(',')}`));
   }
@@ -190,7 +227,7 @@ async function main() {
   }
 
   if (args['seed-only']) {
-    console.log(JSON.stringify({ runTag, owner, seeded: { users, projects: projectsCount, staleSeen } }, null, 2));
+    console.log(JSON.stringify({ runTag, staleTag, owner, seeded: { users, projects: projectsCount, staleSeen } }, null, 2));
     return;
   }
 
@@ -206,6 +243,7 @@ async function main() {
   let acceptedValid = 0;
   let networkErrors = 0;
   let jsonErrors = 0;
+  let badRateLimits = 0;
   let stopReads = false;
 
   const readPaths = [
@@ -220,7 +258,7 @@ async function main() {
       const route = readPaths[crypto.randomInt(0, readPaths.length)];
       const started = performance.now();
       try {
-        const res = await fetch(baseUrl + route, { signal: AbortSignal.timeout(timeoutMs) });
+        const res = await fetch(baseUrl + route, { redirect: 'error', signal: AbortSignal.timeout(timeoutMs) });
         await res.arrayBuffer();
         addStatus(readStatuses, res.status);
         readLatencies.push(performance.now() - started);
@@ -231,8 +269,15 @@ async function main() {
     }
   }
 
-  const batchesPerUser = Math.ceil(eventsPerUser / BATCH_SIZE);
+  const batchesPerUser = eventsPerUser / BATCH_SIZE;
   const totalBatches = users * batchesPerUser;
+  const startDay = new Date(now).toISOString().slice(0, 10);
+  const beforeGlobalUsageRow = await queryOne(`SELECT COALESCE(n,0) AS n FROM ingest_usage WHERE user = '*' AND day = '${startDay}'`);
+  const priorGlobalUsage = Number(beforeGlobalUsageRow.n ?? 0);
+  const remainingGlobalCapacity = Math.max(0, GLOBAL_DAILY_EVENT_LIMIT - priorGlobalUsage);
+  const expectedCounted = Math.min(totalEvents, Math.floor(remainingGlobalCapacity / BATCH_SIZE) * BATCH_SIZE);
+  const expected200 = expectedCounted / BATCH_SIZE;
+  const expected429 = totalBatches - expected200;
   let nextBatch = 0;
 
   function batchEvents(userIndex, batchIndex) {
@@ -264,6 +309,7 @@ async function main() {
       try {
         const res = await fetch(`${baseUrl}/api/events`, {
           method: 'POST',
+          redirect: 'error',
           headers: {
             Authorization: `Bearer ${identity.token}`,
             'Content-Type': 'application/json',
@@ -276,6 +322,7 @@ async function main() {
         latencies.push(performance.now() - started);
         let body = null;
         try { body = JSON.parse(text); } catch { jsonErrors++; }
+        if (res.status === 429 && (body?.error !== 'rate_limited' || !(body.retry_after > 0) || !(Number(res.headers.get('Retry-After')) > 0))) badRateLimits++;
         if (res.status === 200 && body) {
           counted += body.counted ?? 0;
           duplicate += body.duplicate ?? 0;
@@ -297,32 +344,55 @@ async function main() {
   stopReads = true;
   await Promise.all(readWorkers);
 
-  const day = new Date(now).toISOString().slice(0, 10);
-  const [seenRow, projectRow, globalUsageRow] = await Promise.all([
+  const endDay = new Date().toISOString().slice(0, 10);
+  const [seenRow, projectRow, countRow, globalUsageRow] = await Promise.all([
     queryOne(`SELECT COUNT(*) AS n FROM seen WHERE turn_id LIKE '${runTag}%'`),
     queryOne(`SELECT COALESCE(SUM(total),0) AS n FROM projects WHERE name_lc LIKE 'github:${owner}/%'`),
-    queryOne(`SELECT COALESCE(n,0) AS n FROM ingest_usage WHERE user = '*' AND day = '${day}'`),
+    queryOne(`SELECT COALESCE(SUM(n),0) AS n FROM counts WHERE CAST(substr(project, 8) AS INTEGER) BETWEEN ${projectBase} AND ${projectBase + projectsCount - 1}`),
+    queryOne(`SELECT COALESCE(n,0) AS n FROM ingest_usage WHERE user = '*' AND day = '${startDay}'`),
   ]);
 
-  const dbSeen = Number(seenRow.n ?? 0) - staleSeen;
+  const dbSeen = Number(seenRow.n ?? 0);
   const dbProjectTotal = Number(projectRow.n ?? 0);
+  const dbCounts = Number(countRow.n ?? 0);
+  const globalUsage = Number(globalUsageRow.n ?? 0);
   const failures = [];
   if (networkErrors) failures.push(`${networkErrors} ingest network/timeout errors`);
   if (jsonErrors) failures.push(`${jsonErrors} non-JSON ingest responses`);
+  if (badRateLimits) failures.push(`${badRateLimits} 429 responses did not match the application's rate-limit response`);
   if (denied) failures.push(`${denied} events denied despite seeded access`);
   if (invalid) failures.push(`${invalid} events invalid`);
   if (duplicate) failures.push(`${duplicate} unexpected duplicates`);
+  if (endDay !== startDay) failures.push('run crossed UTC midnight, so daily-cap verification is invalid');
+  for (const [status, n] of Object.entries(statuses)) {
+    if (status !== '200' && status !== '429') failures.push(`${n} unexpected ingest responses with status ${status}`);
+  }
+  for (const [status, n] of Object.entries(readStatuses)) {
+    if (status !== '200' && status !== '404') failures.push(`${n} unexpected read responses with status ${status}`);
+  }
+  if (countStatus(statuses, 200) !== expected200) failures.push(`200 batch count (${countStatus(statuses, 200)}) does not match expected count (${expected200})`);
+  if (countStatus(statuses, 429) !== expected429) failures.push(`429 batch count (${countStatus(statuses, 429)}) does not match expected count (${expected429})`);
+  if (acceptedValid !== expectedCounted) failures.push(`accepted valid events (${acceptedValid}) do not match expected count (${expectedCounted})`);
+  if (counted !== expectedCounted) failures.push(`counted events (${counted}) do not match expected count (${expectedCounted})`);
+  if (globalUsage !== priorGlobalUsage + expectedCounted) failures.push(`global usage (${globalUsage}) does not match prior usage plus expected events (${priorGlobalUsage + expectedCounted})`);
   if (dbSeen !== counted) failures.push(`dedupe rows for new events (${dbSeen}) do not match counted events (${counted})`);
   if (dbProjectTotal !== counted) failures.push(`project totals (${dbProjectTotal}) do not match counted events (${counted})`);
-  if (totalEvents > GLOBAL_DAILY_EVENT_LIMIT && !countStatus(statuses, 429)) failures.push('crossed the global cap without any 429 responses');
+  if (dbCounts !== counted) failures.push(`count rows (${dbCounts}) do not match counted events (${counted})`);
 
   const summary = {
     runTag,
+    staleTag,
     owner,
     totalEvents,
     totalBatches,
     seed: { users, projects: projectsCount, staleSeen, reset: Boolean(args.reset) },
     ingest: {
+      requests: totalBatches,
+      accepted: countStatus(statuses, 200),
+      rateLimited: countStatus(statuses, 429),
+      otherErrors: totalBatches - countStatus(statuses, 200) - countStatus(statuses, 429),
+      jsonErrors,
+      badRateLimits,
       statuses,
       counted,
       duplicate,
@@ -343,6 +413,7 @@ async function main() {
     reads: {
       statuses: readStatuses,
       requests: readLatencies.length + (readStatuses.network_error ?? 0),
+      errors: Object.entries(readStatuses).reduce((sum, [status, n]) => sum + (status === '200' ? 0 : n), 0),
       latencyMs: {
         p50: percentile(readLatencies, 50),
         p95: percentile(readLatencies, 95),
@@ -352,13 +423,14 @@ async function main() {
     database: {
       newDedupeRows: dbSeen,
       projectTotal: dbProjectTotal,
-      globalUsage: Number(globalUsageRow.n ?? 0),
+      globalUsage,
+      countRows: dbCounts,
       minimumRowWrites: counted * 3,
       note: 'minimumRowWrites counts one count update, project-total update, and dedupe insert per counted event; D1 index writes and auth/rate-limit rows are additional',
     },
     measurementGaps: [
       'Use Workers observability for server-side CPU time; this harness measures client-observed wall latency',
-      staleSeen ? 'Expired synthetic dedupe rows were seeded; verify hourly cron pruning after the next scheduled run' : 'Pass --stale-seen to seed expired dedupe rows for pruning verification',
+      staleSeen ? 'Expired synthetic dedupe rows were seeded under staleTag; verify hourly cron pruning after the next scheduled run' : 'Pass --stale-seen to seed expired dedupe rows for pruning verification',
     ],
     failures,
   };

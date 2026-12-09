@@ -105,6 +105,25 @@ These commands use a scratch data folder so your real `~/.how-many-prompts` stay
    [![prompts](https://howmanyprompts.dev/github/albinshr/how-many-prompts.svg)](https://howmanyprompts.dev/github/albinshr/how-many-prompts)
    ```
 
+## Load-test staging
+
+Use `scripts/load-test-staging.mjs` only against staging, never production. It uses Node built-ins and `fetch` for traffic, plus the installed Wrangler CLI to seed and verify the separate `hmp-staging` D1 database. Deploy `server/wrangler.staging.toml` and apply its migrations first. Large runs require Workers Paid and consume the staging daily ingest budget.
+
+Preview a 1,000-install backfill without network requests or database changes:
+
+```bash
+node scripts/load-test-staging.mjs \
+  --url https://how-many-prompts-staging.howmanyprompts.workers.dev \
+  --users 1000 --events-per-user 270 --concurrency 40 --readers 4 \
+  --reset --confirm-paid-load --dry-run
+```
+
+Remove `--dry-run` only when ready to send traffic. `--reset` deletes staging daily ingest usage; do not share staging with other ingest traffic during the run. Synthetic users, projects, token hashes, and access rows are seeded before traffic so no real GitHub tokens or GitHub API calls are needed. Seeded identity and access caches expire after 24 hours. Synthetic count and dedupe rows remain in staging afterward.
+
+This shape sends 27,000 ten-event POSTs, including 2,000 expected 429s after the 250,000-event global cap. It continues after 429 rather than retrying. Each synthetic install stays below the 2,000-event contributor cap. Concurrent readers request badges, project pages, and leaderboards. JSON output reports request statuses, accepted events, errors, wall time, and p50/p95/p99 read and ingest latencies. Initial synthetic project reads can return 404 before their first events are counted; these appear in read errors but do not fail verification. Unexpected ingest statuses, malformed 429s, count mismatches, and crossing UTC midnight fail verification.
+
+`--help` lists all options. URLs are required, production hosts are refused, and redirects are disabled. Alternate staging hosts require `--allow-other-staging-host` and a `staging` hostname label; ensure any alternate target uses the same `hmp-staging` database.
+
 ## Prepare a public release
 
 1. Create the GitHub OAuth App users will sign in through. In GitHub, open **Settings → Developer settings → OAuth Apps → New OAuth App**:

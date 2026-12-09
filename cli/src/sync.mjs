@@ -144,7 +144,6 @@ async function processEvents(events, state) {
           headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${token}`,
-            'X-HMP-Host': 'github',
           },
           body: JSON.stringify({ events: eventsBody }),
         });

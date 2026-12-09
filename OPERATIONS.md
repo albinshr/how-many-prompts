@@ -107,7 +107,7 @@ node scripts/load-test-staging.mjs \
   --users 5 --events-per-user 20 --concurrency 2 --readers 1
 ```
 
-The first smoke run passed with 100 counted events, 10 of 10 ingest requests returning 200, matching dedupe rows and project totals, and no harness failures. Initial project reads can return 404 until the first counted event makes a synthetic project tracked.
+The validated smoke run passed with 100 counted events, 10 of 10 ingest requests returning 200, matching dedupe rows, count rows, project totals, and global usage, and no harness failures. A cap-boundary smoke with staging usage seeded at 249,950 also passed: exactly five batches returned 200, five returned 429, 50 events counted, and global usage ended at 250,000. Initial project reads can return 404 until the first counted event makes a synthetic project tracked.
 
 Full cap-crossing run after Workers Paid is active:
 
@@ -118,18 +118,44 @@ node scripts/load-test-staging.mjs \
   --reset --stale-seen 10000 --confirm-paid-load
 ```
 
-That shape sends 270,000 valid event attempts in batches of 10. It should accept about 250,000 events and return 429 for the remainder. Do not run it on Workers Free: D1 write limits make the result unrepresentative and can consume the daily free allowance. `--reset` deletes only staging `ingest_usage` rows; the script is hard-coded to `hmp-staging` through `wrangler.staging.toml`.
+That shape sends 270,000 valid event attempts in batches of 10. It should accept exactly 250,000 events and return 429 for the remaining 2,000 batches if no other staging ingest traffic happens during the run. `--events-per-user` must be a multiple of 10 and at most 2,000 so contributor-cap failures do not confound global-cap results. Do not run the full shape on Workers Free: D1 write limits make the result unrepresentative and can consume the daily free allowance. `--reset` deletes only staging `ingest_usage` rows. Database operations are hard-coded to `hmp-staging` through `wrangler.staging.toml`, and HTTP traffic is locked to the staging workers.dev host unless deliberately overridden.
 
-The output must show matching counted events, new dedupe rows, and project totals. It reports client-observed wall latency, status mix, throughput, and a lower bound for D1 row writes. Use Workers observability during the run for server-side CPU time and trace-level D1 errors. The harness does not retry 429 responses; queue retention for 429 is covered by CLI tests.
+The output must show matching counted events, accepted events, dedupe rows, count rows, project totals, and exact 200/429 batch counts. It reports client-observed wall latency, status mix, throughput, and a lower bound for D1 row writes. Use Workers observability during the run for server-side CPU time and trace-level D1 errors. The harness does not retry 429 responses; queue retention for 429 is covered by CLI tests.
 
-To verify pruning after the next hourly cron, replace `<runTag>` with the printed value. This count should become zero:
+To verify pruning after the next hourly cron, replace `<staleTag>` with the printed value. This count should become zero. Values above 100,000 stale rows can require multiple hourly pruning runs:
 
 ```sql
 SELECT COUNT(*) AS n
 FROM seen
-WHERE turn_id LIKE '<runTag>%'
+WHERE turn_id LIKE '<staleTag>%'
   AND created_at < CAST(strftime('%s', 'now') AS INTEGER) * 1000 - 7776000000;
 ```
+
+## D1 capacity check
+
+Run daily from the repository root with dependencies installed and Wrangler authenticated. Choose the target explicitly:
+
+```bash
+node scripts/check-d1.mjs hmp --remote
+# Local development database only:
+node scripts/check-d1.mjs hmp --local
+```
+
+The check runs one read-only aggregate SELECT. It prints `counts` and `seen` row counts, new dedupe rows in the trailing 24 hours, a 90-day steady-state dedupe estimate, overdue pruning, database bytes from D1 result metadata, and estimated monthly write rows. Counts queries consume D1 reads; run daily, not per request. The size includes the whole database; the growth estimate covers only dedupe rows, at approximately 245 bytes each. Write volume uses the planning midpoint of 7 writes per new event over 30 days. These forecasts are not billed usage: retries, auth writes, indexes, and pruning can change actual writes. Check actual rows read/written in the D1 dashboard. Wrangler `d1 insights hmp --time-period 1d --sort-by writes --json` can identify expensive query patterns, but its limited top-query results are not a complete billing total.
+
+Thresholds are constants at the top of `scripts/check-d1.mjs`: warn at 4 GB actual or projected dedupe storage, before the 5 GB paid included allowance; treat 8 GB actual storage as urgent, before the 10 GB hard cap. Warn at 40 million estimated writes per 30 days, before the 50 million paid included allowance. Any dedupe row older than 91 days warns: 90-day retention plus one day of cleanup grace. These are paid-plan watchpoints, not protection against the much lower Free limits above.
+
+Any `WARN`, missing size metadata, command failure, or malformed output exits 1; all `OK` exits 0. Run this command in a daily scheduled CI job with failure notifications enabled, or cron with nonzero exits routed to the operator's alert channel. Scheduling and notification delivery must be configured separately; printing a warning alone does not notify anyone. For offline checks, save Wrangler `d1 execute --json` output and run `node scripts/check-d1.mjs --json <file>`. Run parser tests with `node --test scripts/check-d1.test.mjs`. No production access is needed for these tests. Wrangler 4.171.0 also exposes remote-only `d1 info hmp --json` for size inspection if result metadata is unavailable.
+
+On WARN:
+
+1. Check the D1 dashboard for actual size and billed write trends. For overdue rows, check the hourly cron and bounded pruning in `pruneStorage` before changing policy. Re-run the check after the next cron.
+2. If dedupe storage dominates, lower `SEEN_RETENTION_MS` in `server/src/index.mjs`, test, and deploy. Shorter retention lets older replayed events count again; record that tradeoff. Let bounded pruning drain the backlog rather than issuing an unbounded delete.
+3. If writes or growth remain high, lower `GLOBAL_DAILY_EVENT_LIMIT` in the same file, test, and deploy. Events above the cap receive 429 and stay in the local queue. Update the cap and cost estimates in this runbook.
+4. Plan sharding before the database reaches 8 GB. Sharding needs explicit routing and aggregate-query design; it is not an automatic action of this check.
+5. Consider changing dedupe encoding from 64-character hex hashes to compact binary storage. Preserve hash strength and dedupe behavior, measure index/storage savings, and plan a migration before deploying. Do not truncate hashes as a quick fix.
+
+Do not delete aggregate `counts` rows to relieve dedupe pressure. Changing retention, the cap, sharding, or encoding is a reviewed code/schema change, not something this script applies.
 
 ## Scaling watchpoints
 
