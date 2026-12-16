@@ -38,7 +38,7 @@ describe('favicon', () => {
     for (const path of ['/', '/privacy', '/leaderboards/agents', '/leaderboards/projects']) {
       const res = await get(path);
       expect(await res.text()).toContain('<link rel="icon" type="image/svg+xml" href="/favicon.svg">');
-      expect(res.headers.get('Content-Security-Policy')).toContain("script-src 'none'");
+      expect(res.headers.get('Content-Security-Policy')).toContain("script-src 'sha256-");
     }
   });
 
@@ -74,7 +74,7 @@ describe('search engines', () => {
     const data = JSON.parse(ld[1]);
     expect(data['@graph'].map(node => node['@type'])).toEqual(['WebSite', 'SoftwareApplication']);
     expect(data['@graph'][0].name).toBe('how many prompts?');
-    expect(html.match(/<script/g)).toHaveLength(1);
+    expect(html.match(/<script/g)).toHaveLength(2);
   });
 
   it('pages get their own description and canonical URL', async () => {
@@ -139,7 +139,7 @@ describe('project page', () => {
     expect(html).not.toContain('class="sharing"');
     expect(html).not.toContain('?ref=untrusted');
     expect(html).not.toContain('<script');
-    expect(res.headers.get('Content-Security-Policy')).toContain("script-src 'none'");
+    expect(res.headers.get('Content-Security-Policy')).toContain("script-src 'sha256-");
   });
 
   it('tracked page: widgets plus agent breakdown', async () => {
@@ -153,7 +153,7 @@ describe('project page', () => {
     expect(res.headers.get('Content-Type')).toBe('text/html; charset=utf-8');
     expect(res.headers.get('Cache-Control')).toBe('public, max-age=5, s-maxage=5');
     expect(res.headers.get('Vary')).toBe('Cookie');
-    expect(res.headers.get('Content-Security-Policy')).toContain("script-src 'none'");
+    expect(res.headers.get('Content-Security-Policy')).toContain("script-src 'sha256-");
     expect(res.headers.get('Referrer-Policy')).toBe('no-referrer');
     const html = await res.text();
     expect(html).toContain('<title>Owner/Page: 1,342 prompts | how many prompts?</title>');
@@ -223,7 +223,7 @@ describe('project page', () => {
     expect(res.headers.get('Cache-Control')).toBe('no-store');
     const html = await res.text();
     expect(html).toContain("isn't tracked yet.");
-    expect(html).toContain('Run <code>npx how-many-prompts</code> in this repository');
+    expect(html).toContain('Run <code>npx -y how-many-prompts</code> in this repository');
     expect(html).toContain('Paste this prompt into your coding agent');
     expect(html).toContain('tabindex="0" aria-label="Installation prompt"');
     expect(html).toContain('You need push access to a public GitHub repository.');
@@ -325,6 +325,32 @@ describe('leaderboards', () => {
     expect(agents).toContain('Gemini CLI');
     expect(agents).not.toContain('<td>Cursor</td>');
     expect(agents.match(/class="count">8<\/td>/g)).toHaveLength(2);
+  });
+
+  it('maintains all-time agent rollups atomically and respects current visibility', async () => {
+    await addProject('github:9321', 'o/rollup', 'o/rollup', 7);
+    await addCount('github:9321', day(365), 'codex', 3);
+    await addCount('github:9321', day(0), 'codex', 4);
+    const total = () => env.DB.prepare(
+      'SELECT n FROM project_agent_totals WHERE project = ? AND agent = ?',
+    ).bind('github:9321', 'codex').first('n');
+    expect(await total()).toBe(7);
+    await env.DB.prepare('UPDATE counts SET n = n + 2 WHERE project = ? AND day = ?')
+      .bind('github:9321', day(0)).run();
+    expect(await total()).toBe(9);
+    await expect(env.DB.batch([
+      env.DB.prepare('UPDATE counts SET n = n + 10 WHERE project = ?').bind('github:9321'),
+      env.DB.prepare('INSERT INTO counts(project,day,agent,n) VALUES (?,?,?,?)')
+        .bind('github:9321', day(0), 'codex', 1),
+    ])).rejects.toThrow();
+    expect(await total()).toBe(9);
+    const visible = await (await get('/leaderboards/agents?window=all')).text();
+    expect(visible).toContain('class="count">9</td>');
+    await env.DB.prepare('UPDATE projects SET name = NULL WHERE id = ?').bind('github:9321').run();
+    const hidden = await SELF.fetch('https://rollup-hidden.test/leaderboards/agents?window=all');
+    expect(await hidden.text()).not.toContain('<td>Codex</td>');
+    await env.DB.prepare('DELETE FROM counts WHERE project = ?').bind('github:9321').run();
+    expect(await total()).toBe(0);
   });
 
   it('uses the permanent ranking index without a temporary sort', async () => {
@@ -549,15 +575,26 @@ describe('home and HEAD', () => {
     }
   });
 
-  it('keeps the install content reachable in short mobile viewports without scripts', async () => {
+  it('keeps the install content reachable in short mobile viewports with only the hashed copy script', async () => {
     const res = await get('/');
     const html = await res.text();
-    expect(res.headers.get('Content-Security-Policy')).toContain("script-src 'none'");
+    const csp = res.headers.get('Content-Security-Policy');
     expect(html).toContain('<meta name="viewport" content="width=device-width,initial-scale=1">');
     expect(html).toContain('<section class="home" tabindex="0" aria-labelledby="home-title">');
     expect(html).toMatch(/\.home\{[^}]*justify-content:safe center/);
     expect(html).toContain('.home>*{flex:none}');
-    expect(html.replace(/<script type="application\/ld\+json">.*?<\/script>/, '')).not.toContain('<script');
+    expect(html).toContain('id="copy-prompt"');
+    expect(html).toContain('aria-label="Copy prompt" hidden');
+    expect(html).toContain('.copy-btn[hidden]{display:none}');
+    expect(html).toContain('id="copy-status" role="status"></span>');
+    const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1]);
+    expect(scripts).toHaveLength(1);
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(scripts[0]));
+    const hash = btoa(String.fromCharCode(...new Uint8Array(digest)));
+    expect(csp).toContain(`script-src 'sha256-${hash}'`);
+    const withoutScripts = html.replace(/<script>[\s\S]*?<\/script>/g, '')
+      .replace(/<script type="application\/ld\+json">[\s\S]*?<\/script>/g, '');
+    expect(withoutScripts).not.toContain('<script');
   });
 
   it('follows the OS theme by default and manual preferences round-trip without scripts', async () => {
@@ -660,7 +697,8 @@ describe('home and HEAD', () => {
     expect(html).toContain('Node 24.22.2+');
     expect(html).toContain('tabindex="0" aria-label="Installation prompt"');
     expect(html).toContain('Install how-many-prompts in this repository.');
-    expect(html).toContain('or run <code>npx how-many-prompts</code>');
+    expect(html).toContain('add it as the README banner: on its own line directly below the main project title and before the description.');
+    expect(html).toContain('or run <code>npx -y how-many-prompts</code>');
     expect(html).toContain('class="widget-demo"');
     expect(html).toContain('The badge it adds to your README');
     expect(html).toContain('class="tool-proof"');
@@ -694,7 +732,7 @@ describe('home and HEAD', () => {
   it('privacy page explains retention, rights, and local control', async () => {
     const res = await get('/privacy');
     expect(res.status).toBe(200);
-    expect(res.headers.get('Content-Security-Policy')).toContain("script-src 'none'");
+    expect(res.headers.get('Content-Security-Policy')).toContain("script-src 'sha256-");
     expect(res.headers.get('Strict-Transport-Security')).toContain('includeSubDomains');
     expect(res.headers.get('Permissions-Policy')).toContain('camera=()');
     const html = await res.text();

@@ -8,7 +8,7 @@ const e = process.env;
 export const HOME = e.HMP_HOME ?? path.join(os.homedir(), '.how-many-prompts');
 export const GITHUB_API = e.HMP_GITHUB_API ?? 'https://api.github.com';
 export const GITHUB_WEB = e.HMP_GITHUB_WEB ?? 'https://github.com';
-const DEFAULT_GITHUB_CLIENT_ID = '';
+const DEFAULT_GITHUB_CLIENT_ID = 'Ov23liwxihVIb1Kt63F8';
 export const GITHUB_CLIENT_ID = e.HMP_GITHUB_CLIENT_ID ?? DEFAULT_GITHUB_CLIENT_ID;
 export const KEYCHAIN_SERVICE = e.HMP_KEYCHAIN_SERVICE ?? 'how-many-prompts';
 export const NO_SYNC = e.HMP_NO_SYNC === '1';

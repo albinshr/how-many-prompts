@@ -7,7 +7,7 @@ Count the AI prompts behind your project. One command sets up tracking in Claude
 Requirements: Node 24.22.2 or newer with OpenSSL 3.5 or newer, git, and macOS, Linux or Windows.
 
 ```bash
-npx how-many-prompts
+npx -y how-many-prompts
 ```
 
 Version 1 supports public GitHub repositories. Private and non-GitHub repositories are not counted. GitHub permission and visibility checks are cached for up to 24 hours.

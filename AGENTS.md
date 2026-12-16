@@ -2,11 +2,12 @@
 
 ## Non-negotiables
 
-- Keep the website server-rendered and free of JavaScript. Preserve `script-src 'none'`.
+- Keep the website server-rendered. The only script allowed is the homepage copy-prompt helper, whitelisted by `script-src` SHA-256 hash; no other JavaScript.
 - Never upload or store prompt text. Never store raw GitHub tokens on the server.
 - Preserve the visual tokens and palette in `DESIGN.md`. Do not add colors, shadows, gradients, card layouts, or a frontend framework.
 - Keep hooks non-blocking and the local queue as the reliability boundary.
 - Keep event acceptance shorter than dedupe retention by the allowed future clock skew: currently 89 days of event age plus 1 day of skew within 90 days of hash retention. Aggregate totals never expire.
+- Local sync expires events older than 89 days before auth or repository lookup. Keep the CLI expiry aligned with server acceptance; do not add queue cleanup to the hook's append path.
 
 ## UX direction
 

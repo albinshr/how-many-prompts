@@ -92,6 +92,7 @@ function tmpenv(extra = {}) {
     HMP_GITHUB_API: `http://127.0.0.1:${port}`,
     HMP_GITHUB_WEB: `http://127.0.0.1:${port}`,
     HMP_KEYCHAIN_SERVICE: SVC,
+    HMP_GITHUB_CLIENT_ID: '',
     HMP_DEVICE_POLL_MS: '1',
     HMP_NO_BROWSER: '1',
     ...(process.platform === 'linux' ? { HMP_ALLOW_FILE_TOKEN: '1' } : {}),
@@ -724,7 +725,7 @@ describe('status & ignore', () => {
     assert.ok(r.stdout.includes(`live count: http://127.0.0.1:${port}/github/o/pub`), r.stdout);
     assert.ok(r.stdout.includes('[![prompts]'), r.stdout);
     assert.ok(r.stdout.includes('Share the project link or add the badge to your README.'), r.stdout);
-    assert.ok(r.stdout.includes('Contributors: run npx how-many-prompts in your own checkout and sign in with your own GitHub account.'), r.stdout);
+    assert.ok(r.stdout.includes('Contributors: run npx -y how-many-prompts in your own checkout and sign in with your own GitHub account.'), r.stdout);
     assert.ok(r.stdout.includes('Only prompts from people with push access count.'), r.stdout);
   });
 

@@ -19,7 +19,8 @@ const SEEN_PRUNE_BATCH = 1000;
 const SEEN_PRUNE_MAX_BATCHES = 100;
 const CACHE_RETENTION_MS = DAY_MS;
 const INVALID_TOKEN_CACHE_MS = 30 * 60 * 1000;
-const INSTALL_PROMPT = 'Install how-many-prompts in this repository. Run `npx how-many-prompts` in the repo root and follow what it prints. If it shows a sign-in URL and code, show them to me and wait for me to finish signing in. When it prints a README badge snippet, add it near the top of this repo\'s README file.';
+const INSTALL_PROMPT = 'Install how-many-prompts in this repository. Run `npx -y how-many-prompts` in the repo root and follow what it prints. If it shows a sign-in URL and code, show them to me and wait for me to finish signing in. When it prints a README badge snippet, add it as the README banner: on its own line directly below the main project title and before the description.';
+const COPY_SCRIPT = "{const b=document.getElementById('copy-prompt'),p=document.getElementById('install-prompt'),s=document.getElementById('copy-status');let t;b.hidden=false;b.addEventListener('click',async()=>{clearTimeout(t);delete b.dataset.copied;s.textContent='';try{await navigator.clipboard.writeText(p.textContent);b.dataset.copied='';s.textContent='Prompt copied.';t=setTimeout(()=>{delete b.dataset.copied;s.textContent=''},1500)}catch{p.focus();const r=document.createRange();r.selectNodeContents(p);const selection=window.getSelection();selection?.removeAllRanges();selection?.addRange(r);s.textContent='Copy unavailable. Select and copy the prompt.'}})}";
 const SITE_URL = 'https://howmanyprompts.dev';
 const SITE_NAME = 'how many prompts?';
 const SITE_DESCRIPTION = 'how many prompts? adds a README badge that counts the AI prompts behind your public GitHub repo. Works with Claude Code, Codex, Cursor, Devin, and Gemini CLI. Prompt text never leaves your computer.';
@@ -54,7 +55,7 @@ const HTML_SECURITY_HEADERS = {
   'Cross-Origin-Resource-Policy': 'same-origin',
   'Cross-Origin-Opener-Policy': 'same-origin',
   'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=(), usb=(), serial=(), bluetooth=()',
-  'Content-Security-Policy': "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; script-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+  'Content-Security-Policy': "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; script-src 'sha256-xP2r7Tpew6UGVIfvbskMd6yUSLvtn9tRQTRDg0KVZ5w='; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
 };
 const SVG_SECURITY_HEADERS = {
   ...BASE_SECURITY_HEADERS,
@@ -219,7 +220,7 @@ async function getHome(request, env, ctx) {
   const badgePath = `/github/albinshr/how-many-prompts.svg?v=${homeCount ?? 0}`;
   const body = `<section class="home" tabindex="0" aria-labelledby="home-title"><h1 id="home-title">how many prompts?</h1>`
     + `<p class="muted">Count the AI prompts behind your public repository.</p>`
-    + `<div class="install"><p class="install-label">Paste this prompt into your coding agent</p><pre class="install-prompt" tabindex="0" aria-label="Installation prompt">${esc(INSTALL_PROMPT)}</pre><p class="direct-install">or run <code>npx how-many-prompts</code> in your repository</p><p class="direct-install">Sign in with GitHub, then add the badge once. Keep prompting to update it.</p><p class="direct-install">Claude Code, Codex, Cursor, Devin, and Gemini CLI. Node 24.22.2+ with OpenSSL 3.5+ required.</p></div>`
+    + `<div class="install"><p class="install-label">Paste this prompt into your coding agent</p><div class="install-box"><pre class="install-prompt" id="install-prompt" tabindex="0" aria-label="Installation prompt">${esc(INSTALL_PROMPT)}</pre><button class="copy-btn" id="copy-prompt" type="button" aria-label="Copy prompt" hidden><svg class="icon-copy" viewBox="0 0 16 16" aria-hidden="true"><rect x="5" y="5" width="9" height="9" rx="2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M11 5V3a2 2 0 0 0-2-2H3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h2" fill="none" stroke="currentColor" stroke-width="1.5"/></svg><svg class="icon-check" viewBox="0 0 16 16" aria-hidden="true"><path d="m2.5 8.5 3.5 3.5 7-8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button></div><span class="copy-status" id="copy-status" role="status"></span><script>${COPY_SCRIPT}</script><p class="direct-install">or run <code>npx -y how-many-prompts</code> in your repository</p><p class="direct-install">Sign in with GitHub, then add the badge once. Keep prompting to update it.</p><p class="direct-install">Claude Code, Codex, Cursor, Devin, and Gemini CLI. Node 24.22.2+ with OpenSSL 3.5+ required.</p></div>`
     + `<div class="home-bottom"><div class="widget-demo"><p class="widget-label">The badge it adds to your README</p><a class="tool-proof" href="/github/albinshr/how-many-prompts">${badgeImg(badgePath, homeCount)}</a></div>`
     + `<div class="privacy"><p><strong>Your prompts stay on your computer.</strong> hmp uploads that a prompt happened, never what it said. <a href="/privacy">Details</a>.</p><dl class="data-facts"><div><dt>Never uploaded</dt><dd>Prompt text, code, or files.</dd></div><div><dt>Published counts</dt><dd>A count per public repository id and name, agent, and UTC day. Counts have no user identity.</dd></div><div><dt>Deleted automatically</dt><dd>Turn ID hashes, never hashes of prompt text, after 90 days. Your numeric GitHub user id, SHA-512 token hash, and push-access check after 24 hours, or 30 minutes for an invalid token. Rate-limit counts after the UTC day ends.</dd></div></dl></div></div></section>`;
   const res = new Response(shell(HOME_TITLE, body, request, true, '/', { path: '/', jsonLd: HOME_JSON_LD }), {
@@ -448,7 +449,17 @@ a:hover .badge{transform:scale(1.03)}
 .home:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .home h1{font-size:clamp(42px,8vw,80px);line-height:.95;letter-spacing:-.065em}
 .install-label{margin:0 0 8px;font-weight:650}
-.install-prompt{margin:0;padding:clamp(12px,2vw,16px);border:1px solid var(--line);border-radius:8px;background:var(--surface);font:clamp(12px,1.4vw,14px)/1.45 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;user-select:all}
+.install-box{position:relative}
+.install-prompt{margin:0;padding:clamp(12px,2vw,16px);padding-right:44px;border:1px solid var(--line);border-radius:8px;background:var(--surface);font:clamp(12px,1.4vw,14px)/1.45 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;user-select:all}
+.copy-btn{position:absolute;top:8px;right:8px;display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;padding:0;border:1px solid var(--line);border-radius:6px;background:var(--surface);color:var(--muted);cursor:pointer;transition:color var(--dur-fast) var(--ease-out),border-color var(--dur-fast) var(--ease-out)}
+.copy-btn[hidden]{display:none}
+.copy-status{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.copy-btn:hover{color:var(--accent);border-color:var(--accent)}
+.copy-btn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.copy-btn svg{width:16px;height:16px}
+.copy-btn .icon-check{display:none;color:var(--accent)}
+.copy-btn[data-copied] .icon-check{display:block}
+.copy-btn[data-copied] .icon-copy{display:none}
 .direct-install{margin:8px 0 0;color:var(--muted);font-size:14px}
 .home-bottom{display:flex;align-items:flex-start;justify-content:space-between;gap:24px;border-top:1px solid var(--line);padding-top:clamp(12px,2.4vh,24px)}
 .widget-label{margin:0 0 8px;color:var(--muted);font-size:14px}
@@ -675,9 +686,10 @@ async function projectLeaderboard(env, key, query = '') {
 async function agentLeaderboard(env, key) {
   const win = WINDOWS.get(key);
   const time = win.days ? 'AND c.day >= ?' : '';
+  const table = win.days ? 'counts' : 'project_agent_totals';
   const stmt = env.DB.prepare(
     `SELECT c.agent, SUM(c.n) n
-     FROM counts c JOIN projects p ON p.id = c.project
+     FROM ${table} c JOIN projects p ON p.id = c.project
      WHERE p.name IS NOT NULL ${time}
      GROUP BY c.agent HAVING SUM(c.n) > 0
      ORDER BY n DESC, c.agent ASC`,
@@ -809,7 +821,7 @@ function renderUntracked(rest, path, request) {
     + `<p><strong>${esc(rest)} isn't tracked yet.</strong></p>`
     + `<p>You need push access to a public GitHub repository. Paste this prompt into your coding agent while working in this repository:</p>`
     + `<pre class="install-prompt" tabindex="0" aria-label="Installation prompt">${esc(INSTALL_PROMPT)}</pre>`
-    + `<p>Run <code>npx how-many-prompts</code> in this repository if you prefer the terminal. After signing in, send a prompt and refresh this page. Private and non-GitHub repositories are not counted.</p><p><a href="/">Track your own repository</a></p></section>`;
+    + `<p>Run <code>npx -y how-many-prompts</code> in this repository if you prefer the terminal. After signing in, send a prompt and refresh this page. Private and non-GitHub repositories are not counted.</p><p><a href="/">Track your own repository</a></p></section>`;
   return shell(`${rest} isn't tracked yet`, body, request, false, path, { noindex: true });
 }
 

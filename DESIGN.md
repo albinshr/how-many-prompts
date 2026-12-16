@@ -17,7 +17,7 @@ A README badge that shows how many AI prompts went into a project. It updates au
 ## Install
 
 ```bash
-npx how-many-prompts
+npx -y how-many-prompts
 ```
 
 1. Sign in with GitHub (OAuth device flow with no repository scope in v1).
@@ -140,7 +140,7 @@ The website uses one restrained palette on the 60/30/10 rule: neutral paper for 
 | Ink (30%) | `#1E2028` | `#F4F3EE` |
 | Prompt violet (10%) | `#6E44FF` | `#9A82FF` |
 
-The OS light or dark preference is the default. The same primary-navigation sun/moon icon appears on every page, including the homepage. It stores `hmp_theme` in a first-party cookie as an explicit override, and the server renders `data-theme` only for that override. CSS `prefers-color-scheme` chooses the unconfigured theme and which opposite-mode icon is visible; no JavaScript is required, so the pages keep `script-src 'none'`. Dark mode remaps the same three roles rather than introducing a second palette. When reduced motion is not requested, same-origin navigations use a restrained cross-document fade and the typed color tokens interpolate where supported. Other browsers keep the normal instant navigation.
+The OS light or dark preference is the default. The same primary-navigation sun/moon icon appears on every page, including the homepage. It stores `hmp_theme` in a first-party cookie as an explicit override, and the server renders `data-theme` only for that override. CSS `prefers-color-scheme` chooses the unconfigured theme and which opposite-mode icon is visible; no JavaScript is required, so the pages keep scripts limited to the one SHA-256-hashed copy helper on the homepage (`script-src 'sha256-…'`). Dark mode remaps the same three roles rather than introducing a second palette. When reduced motion is not requested, same-origin navigations use a restrained cross-document fade and the typed color tokens interpolate where supported. Other browsers keep the normal instant navigation.
 
 ### Site UX
 
@@ -153,7 +153,7 @@ The layout borrows scanning behavior from GitHub Trending while keeping the exis
 - Rows stay text-first and predictable: rank, name, then a right-aligned tabular count.
 - No cards, shadows, gradients, extra accent colors, or decorative motion.
 
-The homepage is a single-action install page. The agent prompt is primary, the direct `npx how-many-prompts` command is secondary, and the live count plus privacy note sit below as compact proof. It intentionally omits the footer to reduce choices; persistent navigation still carries the same theme control as the other pages.
+The homepage is a single-action install page. The agent prompt is primary, the direct `npx -y how-many-prompts` command is secondary, and the live count plus privacy note sit below as compact proof. It intentionally omits the footer to reduce choices; persistent navigation still carries the same theme control as the other pages.
 
 Pages use a viewport-height shell. Long board and project rows scroll inside keyboard-focusable regions, so the document itself stays one page. Project pages stay sparse: repository title, badge and exact-count widgets, then the agent breakdown. They omit history charts, project ids, and footers.
 

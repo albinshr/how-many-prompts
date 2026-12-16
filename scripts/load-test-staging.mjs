@@ -432,8 +432,8 @@ async function main() {
       projectTotal: dbProjectTotal,
       globalUsage,
       countRows: dbCounts,
-      minimumRowWrites: counted * 3,
-      note: 'minimumRowWrites counts one count update, project-total update, and dedupe insert per counted event; D1 index writes and auth/rate-limit rows are additional',
+      minimumRowWrites: counted * 4,
+      note: 'minimumRowWrites counts one count update, agent-rollup update, project-total update, and dedupe insert per counted event; D1 index writes and auth/rate-limit rows are additional',
     },
     measurementGaps: [
       'Use Workers observability for server-side CPU time; this harness measures client-observed wall latency',

@@ -8,7 +8,7 @@ const SIZE_WARN_BYTES = 4_000_000_000; // Headroom before 5 GB included storage.
 const SIZE_URGENT_BYTES = 8_000_000_000; // Headroom before the 10 GB database cap.
 const MONTHLY_WRITE_WARN_ROWS = 40_000_000; // 80% of 50 million included writes.
 const ESTIMATED_BYTES_PER_SEEN = 245; // Runbook estimate: 5.5 GB / 22.5 million rows.
-const ESTIMATED_WRITES_PER_EVENT = 7; // Runbook planning midpoint, not billed usage.
+const ESTIMATED_WRITES_PER_EVENT = 8; // Runbook planning midpoint, not billed usage.
 const DAY_MS = 24 * 3600 * 1000;
 
 export function query(now = Date.now()) {
@@ -46,7 +46,7 @@ export function report(output) {
   }
   const monthlyWrites = row.seen_last_day * ESTIMATED_WRITES_PER_EVENT * 30;
   check(monthlyWrites >= MONTHLY_WRITE_WARN_ROWS,
-    `estimated write rows / 30 days: ${monthlyWrites} (7 per new event); warn at ${MONTHLY_WRITE_WARN_ROWS}; verify billed writes in D1 dashboard and lower global cap`);
+    `estimated write rows / 30 days: ${monthlyWrites} (${ESTIMATED_WRITES_PER_EVENT} per new event); warn at ${MONTHLY_WRITE_WARN_ROWS}; verify billed writes in D1 dashboard and lower global cap`);
   return lines;
 }
 

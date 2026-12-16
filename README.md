@@ -19,13 +19,13 @@ Add the badge to your README once. It shows the running total for your repositor
 Paste this prompt into your coding agent:
 
 ```text
-Install how-many-prompts in this repository. Run `npx how-many-prompts` in the repo root and follow what it prints. If it shows a sign-in URL and code, show them to me and wait for me to finish signing in. When it prints a README badge snippet, add it near the top of this repo's README file.
+Install how-many-prompts in this repository. Run `npx -y how-many-prompts` in the repo root and follow what it prints. If it shows a sign-in URL and code, show them to me and wait for me to finish signing in. When it prints a README badge snippet, add it as the README banner: on its own line directly below the main project title and before the description.
 ```
 
 Or run it yourself. Requirements: Node 24.22.2 or newer with OpenSSL 3.5 or newer, git, and macOS, Linux or Windows.
 
 ```bash
-npx how-many-prompts
+npx -y how-many-prompts
 ```
 
 The installer signs you in with GitHub, adds a non-blocking hook to supported coding agents without overwriting existing hooks, backfills past prompts where transcripts are available, and prints the badge snippet for the current repository:

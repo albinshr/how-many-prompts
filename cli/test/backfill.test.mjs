@@ -31,7 +31,7 @@ function tmp() {
 }
 const env = (h, extra = {}) => ({
   ...process.env, HOME: h.home, USERPROFILE: h.home, HMP_HOME: h.hmp, HMP_NO_SYNC: '1',
-  HMP_KEYCHAIN_SERVICE: SVC, ...extra,
+  HMP_KEYCHAIN_SERVICE: SVC, HMP_GITHUB_CLIENT_ID: '', HMP_NO_BROWSER: '1', ...extra,
 });
 const run = (args, o = {}) => new Promise(resolve => {
   const c = spawn(process.execPath, [BIN, ...args], { cwd: o.cwd ?? o.env?.HOME, env: o.env });

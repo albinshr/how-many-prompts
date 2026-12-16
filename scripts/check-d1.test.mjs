@@ -15,7 +15,7 @@ test('formats Wrangler execute JSON and estimates retention growth and writes', 
   assert.ok(lines.every(line => line.startsWith('OK')));
   assert.match(lines[0], /counts rows: 12; seen rows: 100/);
   assert.match(lines[1], /900 rows/);
-  assert.match(lines[4], /2100 .*7 per new event/);
+  assert.match(lines[4], /2400 .*8 per new event/);
 });
 
 test('warns at storage boundaries and escalates before hard cap', () => {
@@ -27,7 +27,7 @@ test('warns for sustained growth, estimated writes, and overdue pruning', () => 
   const lines = report(sample({ seen_rows: 250_000, seen_last_day: 250_000, seen_overdue: 1 }));
   assert.match(lines[1], /^WARN.*22500000 rows \/ 5.51 GB/);
   assert.match(lines[2], /^WARN.*older than 91 days: 1/);
-  assert.match(lines[4], /^WARN.*52500000/);
+  assert.match(lines[4], /^WARN.*60000000/);
 });
 
 test('missing size and malformed results cannot silently pass', () => {
